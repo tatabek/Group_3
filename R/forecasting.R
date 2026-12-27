@@ -168,11 +168,29 @@ fc_init_values <- function(d, method = "regression", n0 = 12, level = 0, slope =
   else list(level = d[2], slope = d[2] - d[1], start = 2L)
 }
 
+# Number of periods to forecast: a whole number of at least 1
+fc_h <- function(h) {
+  validate(need(h >= 1, "The number of periods to forecast must be 1 or more."))
+  as.integer(h)
+}
+
+# Multiplicative seasonal methods divide by the seasonal factors, so these may not be zero
+fc_check_season <- function(d, L, type = "multiplicative") {
+  if (type != "multiplicative") return(invisible(NULL))
+  tot <- tapply(d, (seq_along(d) - 1) %% L, sum)
+  validate(need(all(d >= 0) && all(tot > 0),
+                "A multiplicative seasonal pattern needs non-negative demand and at least one positive value in every season."))
+}
+
 # Reactive that reads the initial-value inputs of a module
 fc_init_reactive <- function(input, d, kind) {
   reactive({
     req(input$init)
-    if (input$init == "manual") req(input$init_level)
+    if (input$init == "manual") {
+      validate(need(!is.na(input$init_level), "Please enter the initial level."),
+               need(is.null(input$init_slope) || !is.na(input$init_slope), "Please enter the initial slope."))
+    }
+    if (input$init == "regression") validate(need(!is.na(input$init_n), "Please enter the number of periods used in the regression."))
     fc_init_values(d(), input$init,
                    if (is.null(input$init_n)) 12 else input$init_n,
                    if (is.null(input$init_level)) 0 else input$init_level,
@@ -200,13 +218,22 @@ fc_data_server <- function(input, output, session, sample_df, min_obs = 4) {
   raw <- reactive({
     if (input$source == "sample") return(sample_df)
     req(input$file)
-    if (grepl("\\.xlsx?$", input$file$name, ignore.case = TRUE)) {
-      read_excel(input$file$datapath)
-    } else {
-      df <- read.csv(input$file$datapath)
-      if (ncol(df) == 1) df <- read.csv2(input$file$datapath)   # ; separated files
-      df
-    }
+    df <- tryCatch({
+      if (grepl("\\.xlsx?$", input$file$name, ignore.case = TRUE)) {
+        as.data.frame(read_excel(input$file$datapath))
+      } else {
+        x <- read.csv(input$file$datapath)
+        if (ncol(x) == 1) {                                     # ; separated files (decimal comma)
+          x2 <- read.csv2(input$file$datapath)
+          if (ncol(x2) > 1 || !is.numeric(x[[1]])) x <- x2
+        }
+        x
+      }
+    }, error = function(e) NULL)
+    validate(need(!is.null(df), "The file could not be read. Please upload a .csv, .xls or .xlsx file."))
+    validate(need(any(vapply(df, is.numeric, logical(1))),
+                  "The file has no column with numbers. Check that the demand column contains only numbers."))
+    df
   })
   output$column_ui <- renderUI({
     v <- raw()
@@ -220,7 +247,14 @@ fc_data_server <- function(input, output, session, sample_df, min_obs = 4) {
   )
   reactive({
     req(input$column)
-    d <- as.numeric(raw()[[input$column]]); d <- d[!is.na(d)]
+    v <- raw()
+    req(input$column %in% names(v))
+    d <- as.numeric(v[[input$column]])
+    while (length(d) > 0 && is.na(d[length(d)])) d <- d[-length(d)]        # empty rows at the end
+    miss <- which(is.na(d))
+    # a gap may not simply be skipped: it would shift every later period (and its season)
+    validate(need(length(miss) == 0, paste0("Demand is missing in row ", paste(miss, collapse = ", "),
+                                            " of the data. Please fill it in; every period needs a value.")))
     validate(need(length(d) >= min_obs,
                   paste("At least", min_obs, "periods of data are required.")))
     d
@@ -484,7 +518,7 @@ fc_best_n_analysis <- function(d, method = "normal", nsim = 500, criterion = "MS
     share <- 100 * wins / nsim
   }
   best <- tab$N[which.min(tab[[criterion]])]
-  list(table = tab, best_n = best, share = share, criterion = criterion,
+  list(d = d, table = tab, best_n = best, share = share, criterion = criterion,
        method = method, nsim = nsim,
        next_forecast = mean(tail(d, best)))
 }
@@ -541,6 +575,7 @@ fc_best_n_server <- function(id) {
     
     result <- eventReactive(input$run, {
       d <- demand()
+      if (input$method == "simulation") validate(need(!is.na(input$seed), "Please enter a random seed."))
       withProgress(message = "Running analysis...", value = 0.5, {
         fc_best_n_analysis(d, input$method, input$nsim, input$criterion, input$seed)
       })
@@ -588,7 +623,7 @@ fc_best_n_server <- function(id) {
     }, digits = 2)
     
     output$plot_forecast <- renderPlot({
-      r <- result(); d <- demand(); n <- r$best_n; f <- fc_ma_forecast(d, n); T <- length(d)
+      r <- result(); d <- r$d; n <- r$best_n; f <- fc_ma_forecast(d, n); T <- length(d)
       plot(1:T, d, type = "b", pch = 16, col = "grey30", xlim = c(1, T + 1),
            ylim = range(c(d, f), na.rm = TRUE), xlab = "Period", ylab = "Demand",
            main = paste0("Actual demand and MA(", n, ") forecast"))
@@ -600,7 +635,7 @@ fc_best_n_server <- function(id) {
     })
     
     output$forecast_table <- renderTable({
-      r <- result(); d <- demand(); f <- fc_ma_forecast(d, r$best_n); T <- length(d)
+      r <- result(); d <- r$d; f <- fc_ma_forecast(d, r$best_n); T <- length(d)
       data.frame(Period = 1:(T + 1), `Demand (D)` = c(round(d, 2), NA),
                  `Forecast (F)` = round(f, 2), `Error (e = F - D)` = round(f - c(d, NA), 2),
                  check.names = FALSE)
@@ -834,11 +869,13 @@ fc_seasonal_factors_server <- function(id) {
       req(input$L); L <- as.integer(input$L)
       validate(need(L >= 2 && length(d()) >= 2 * L,
                     "At least two full seasons of data are needed (periods >= 2 x season length)."))
+      fc_check_season(d(), L)
       L
     })
     spec <- reactive({
       req(input$init)
-      if (input$init == "manual") req(input$init_level)
+      if (input$init == "manual") validate(need(!is.na(input$init_level), "Please enter the initial level."))
+      if (input$init == "regression") validate(need(!is.na(input$init_n), "Please enter the number of periods used in the regression."))
       list(method = input$init,
            n0 = if (is.null(input$init_n)) 12 else input$init_n,
            level = if (is.null(input$init_level)) 0 else input$init_level)
@@ -847,7 +884,7 @@ fc_seasonal_factors_server <- function(id) {
       if (input$mode == "auto") { req(input$criterion); fc_sf_best(d(), L(), spec(), input$criterion)$alpha }
       else input$alpha
     })
-    res <- reactive({ req(input$h); fc_sf_forecast(d(), L(), alpha(), as.integer(input$h), spec()) })
+    res <- reactive({ req(input$h); fc_sf_forecast(d(), L(), alpha(), fc_h(input$h), spec()) })
     fc_result_server(output, d, reactive(res()$fitted), reactive(res()$future),
                      title = reactive(paste0("Seasonal factors + exponential smoothing: alpha = ", alpha(),
                                              " \u2014 next-period forecast: ", round(res()$future[1], 2))),
@@ -992,7 +1029,7 @@ fc_holt_server <- function(id) {
       } else list(alpha = input$alpha, beta = input$beta)
     })
     
-    res <- reactive({ req(input$horizon); fc_holt_forecast(demand(), params()$alpha, params()$beta, init(), input$horizon) })
+    res <- reactive({ req(input$horizon); fc_holt_forecast(demand(), params()$alpha, params()$beta, init(), fc_h(input$horizon)) })
     
     output$title <- renderText({
       p <- params()
@@ -1056,12 +1093,41 @@ fc_trend_server <- function(id) {
 # SEASONAL DECOMPOSITION (centered moving average)
 # ============================================================
 
+# Seasonal factors with the centered moving average: demand / centered average (or the difference
+# for an additive pattern), averaged over the same seasons and normed to add up to L (or 0).
+# fill = TRUE: the periods without a centered average get the mean of the nearest L/2 averages.
+fc_cma_factors <- function(d, L, type = "multiplicative", fill = FALSE) {
+  w <- if (L %% 2 == 0) c(0.5, rep(1, L - 1), 0.5) / L else rep(1 / L, L)
+  cma <- as.numeric(stats::filter(d, w))
+  if (fill) {
+    ok <- which(!is.na(cma)); v <- cma[ok]; k <- min(L %/% 2, length(v))
+    cma[seq_len(ok[1] - 1)] <- mean(head(v, k))
+    cma[seq(max(ok) + 1, length(d))] <- mean(tail(v, k))
+  }
+  r <- if (type == "multiplicative") d / cma else d - cma
+  f <- as.numeric(tapply(r, (seq_along(d) - 1) %% L + 1, mean, na.rm = TRUE))
+  list(factors = if (type == "multiplicative") f * L / sum(f) else f - mean(f), cma = cma)
+}
+
 # 1) centered moving average -> trend   2) ratio (or difference) to trend -> seasonal factors
 # 3) straight line fitted to the trend   4) forecast = trend line x seasonal factor
-fc_decomp_forecast <- function(d, L, type = "multiplicative", h = 1) {
+#
+# method = "classical": seasonal factors from the complete centered averages only; the line is
+#                       fitted to the centered moving averages (steps 1-4 above)
+# method = "textbook" : the steps of Nahmias, Section 2.9 (Example 2.7). The first and the last periods
+#                       have no centered average; they get the mean of the nearest ones. The line is
+#                       fitted to the deseasonalized demand.
+fc_decomp_forecast <- function(d, L, type = "multiplicative", h = 1, method = "classical") {
   T <- length(d); t_idx <- seq_len(T)
   dec <- decompose(ts(d, frequency = L), type = type)
-  tr  <- as.numeric(dec$trend); ok <- !is.na(tr)
+  if (method == "textbook") {
+    f <- fc_cma_factors(d, L, type, fill = TRUE)
+    base <- if (type == "multiplicative") d / f$factors[((t_idx - 1) %% L) + 1] else d - f$factors[((t_idx - 1) %% L) + 1]
+    # the same picture as decompose(), but with the values of this method
+    dec$trend[] <- f$cma; dec$figure <- f$factors; dec$seasonal[] <- f$factors[((t_idx - 1) %% L) + 1]
+    dec$random[] <- if (type == "multiplicative") d / (dec$trend * dec$seasonal) else d - dec$trend - dec$seasonal
+  } else base <- as.numeric(dec$trend)
+  tr  <- base; ok <- !is.na(tr)
   fit <- lm(y ~ t, data = data.frame(y = tr[ok], t = t_idx[ok]))
   a <- unname(coef(fit)[1]); b <- unname(coef(fit)[2])
   s <- as.numeric(dec$figure)
@@ -1080,6 +1146,11 @@ fc_decomp_ui <- function(id) {
       radioButtons(ns("type"), "Seasonal pattern",
                    choices = c("Multiplicative (factors)" = "multiplicative",
                                "Additive (amounts)" = "additive")),
+      radioButtons(ns("method"), "Calculation",
+                   choices = c("Classical (complete moving averages only)" = "classical",
+                               "Textbook steps (Nahmias, Section 2.9)" = "textbook")),
+      helpText("Textbook steps: the first and last periods also get a moving average, and the trend line is",
+               "fitted to the deseasonalized demand. Use it to check calculations done by hand."),
       numericInput(ns("h"), "Periods ahead to forecast", value = 12, min = 1, max = 36, step = 1)
     ),
     mainPanel(
@@ -1104,7 +1175,9 @@ fc_decomp_server <- function(id) {
                     "At least two full seasons of data are needed (periods >= 2 x season length)."))
       L
     })
-    res <- reactive({ req(input$h, input$type); fc_decomp_forecast(d(), L(), input$type, as.integer(input$h)) })
+    res <- reactive({ req(input$h, input$type); 
+      fc_check_season(d(), L(), input$type)
+      fc_decomp_forecast(d(), L(), input$type, fc_h(input$h), if (is.null(input$method)) "classical" else input$method) })
     fc_result_server(output, d, reactive(res()$fitted), reactive(res()$future),
                      title = reactive(paste0("Seasonal decomposition (MA) \u2014 next-period forecast: ",
                                              round(res()$future[1], 2))),
@@ -1124,7 +1197,9 @@ fc_decomp_server <- function(id) {
 # ============================================================
 
 # Initial values:
-#  - seasonal factors: quick and dirty method
+#  - seasonal factors: centered moving averages (as suggested in Nahmias, Section 2.9). The quick and
+#    dirty factors are for series without a trend; with a trend they contain a part of the trend,
+#    which would then be counted twice (in the factors and in the slope).
 #  - level and slope (of the deseasonalized series), chosen by the user:
 #      "regression": a straight line fitted to the first two seasons (intercept and slope)
 #      "manual"    : typed by the user
@@ -1132,7 +1207,7 @@ fc_decomp_server <- function(id) {
 fc_winters_prep <- function(d, L, init = "regression", level = 0, slope = 0) {
   T <- length(d)
   pos <- function(t) ((t - 1) %% L) + 1
-  fac <- fc_qd_factors(d, L)$factors
+  fac <- fc_cma_factors(d, L)$factors
   ds  <- d / fac[pos(seq_len(T))]
   if (init == "manual") {
     S0 <- level; G0 <- slope
@@ -1157,6 +1232,7 @@ fc_winters_core <- function(d, p, a, b, g, h = 1) {
     Sn    <- a * d[t] / ck + (1 - a) * (S + G)         # level
     G     <- b * (Sn - S) + (1 - b) * G                # trend
     cf[k] <- g * d[t] / Sn + (1 - g) * ck              # seasonal factor
+    cf    <- cf * L / sum(cf)                          # norm the factors so that they add up to L
     S     <- Sn
   }
   if (isTRUE(p$skip_first)) f[1] <- NA_real_           # the first forecast is not meaningful here
@@ -1212,7 +1288,7 @@ fc_winters_ui <- function(id) {
                  h4("Initial values"), tableOutput(ns("init_table")),
                  h4("Seasonal factors"), tableOutput(ns("factor_table")),
                  p(strong("How the initial values are set:"),
-                   "the seasonal factors come from the quick and dirty method. With the regression option a",
+                   "the seasonal factors come from the ratios of demand to the centered moving average. With the regression option a",
                    "straight line is fitted to the deseasonalized demand of the first two seasons and its intercept",
                    "and slope are the initial level and slope. With the manual option you type them (on the",
                    "deseasonalized scale). With the simple option the initial level is the first deseasonalized",
@@ -1229,7 +1305,9 @@ fc_winters_server <- function(id) {
       req(input$L, input$init); L <- as.integer(input$L)
       validate(need(L >= 2 && length(d()) >= 2 * L,
                     "At least two full seasons of data are needed (periods >= 2 x season length)."))
-      if (input$init == "manual") req(input$init_level)
+      fc_check_season(d(), L)
+      if (input$init == "manual") validate(need(!is.na(input$init_level) && !is.na(input$init_slope),
+                                                "Please enter the initial level and the initial slope."))
       fc_winters_prep(d(), L, input$init,
                       if (is.null(input$init_level)) 0 else input$init_level,
                       if (is.null(input$init_slope)) 0 else input$init_slope)
@@ -1241,7 +1319,7 @@ fc_winters_server <- function(id) {
                      fc_winters_best(d(), prep(), input$criterion))
       } else list(alpha = input$alpha, beta = input$beta, gamma = input$gamma)
     })
-    res <- reactive({ req(input$h); p <- pars(); fc_winters_core(d(), prep(), p$alpha, p$beta, p$gamma, as.integer(input$h)) })
+    res <- reactive({ req(input$h); p <- pars(); fc_winters_core(d(), prep(), p$alpha, p$beta, p$gamma, fc_h(input$h)) })
     fc_result_server(output, d, reactive(res()$fitted), reactive(res()$future),
                      title = reactive({ p <- pars()
                      paste0("Winters: alpha = ", p$alpha, ", beta = ", p$beta, ", gamma = ", p$gamma,
@@ -1298,12 +1376,12 @@ fc_bj_label <- function(fit, kind) {
 # Estimates the model. mode = "manual" uses the orders given by the user,
 # mode = "auto" searches for the best model by `criterion` ("aicc", "aic" or "bic").
 fc_bj_estimate <- function(y, kind, mode, p = 1, d = 0, q = 1, P = 0, D = 0, Q = 0,
-                           period = 1, constant = TRUE, criterion = "aicc") {
-  fit_one <- function(p, d, q, P = 0, D = 0, Q = 0) {
+                           period = 1, constant = TRUE, criterion = "aicc", auto_d = "auto") {
+  fit_one <- function(p, d, q, P = 0, D = 0, Q = 0, drift = TRUE) {
     forecast::Arima(y, order = c(p, d, q),
                     seasonal = list(order = c(P, D, Q), period = max(period, 1)),
                     include.mean  = constant && (d + D) == 0,
-                    include.drift = constant && (d + D) == 1)
+                    include.drift = drift && constant && (d + D) == 1)
   }
   if (mode == "manual") {
     return(switch(kind,
@@ -1312,22 +1390,84 @@ fc_bj_estimate <- function(y, kind, mode, p = 1, d = 0, q = 1, P = 0, D = 0, Q =
                   ARMA = fit_one(p, 0, q),
                   fit_one(p, d, q, P, D, Q)))
   }
+  # The ARIMA search contains every candidate of the AR, MA and ARMA tabs, estimated in the same
+  # way. So for the same series and d = 0 it finds the same model or one with a smaller criterion.
+  ar   <- data.frame(p = 1:6, q = 0)
+  ma   <- data.frame(p = 0, q = 1:6)
+  arma <- expand.grid(p = 1:4, q = 1:4)
+  grid <- switch(kind, AR = ar, MA = ma, ARMA = arma, rbind(data.frame(p = 0, q = 0), ar, ma, arma))
+  grid$drift <- TRUE
+
+  # Differencing (ARIMA only): chosen by the user or by the augmented Dickey-Fuller unit-root test
+  dd <- 0; DD <- 0
   if (kind == "ARIMA") {
-    return(forecast::auto.arima(y, ic = criterion, allowdrift = constant, allowmean = constant))
+    if (period > 1) DD <- tryCatch(forecast::nsdiffs(y), error = function(e) 0)
+    z <- if (DD > 0) diff(y, lag = period, differences = DD) else y
+    dd <- if (auto_d == "auto") tryCatch(forecast::ndiffs(z, test = "adf"), error = function(e) 0) else as.integer(auto_d)
+    if (constant && dd + DD == 1) grid <- rbind(grid, transform(grid, drift = FALSE))   # with and without drift
   }
-  grid <- switch(kind,
-                 AR   = data.frame(p = 1:6, q = 0),
-                 MA   = data.frame(p = 0, q = 1:6),
-                 expand.grid(p = 1:4, q = 1:4))
-  best <- NULL; best_v <- Inf
-  for (i in seq_len(nrow(grid))) {
-    fit <- tryCatch(fit_one(grid$p[i], 0, grid$q[i]), error = function(e) NULL)
-    if (is.null(fit)) next
-    v <- fit[[criterion]]
-    if (is.finite(v) && v < best_v) { best <- fit; best_v <- v }
+
+  # A model whose MA part is not invertible (a root on the unit circle) is not a usable model
+  invertible <- function(fit) {
+    th <- fit$model$theta
+    k <- which(abs(th) > 1e-8)
+    length(k) == 0 || min(Mod(polyroot(c(1, th[seq_len(max(k))])))) > 1.01
   }
-  if (is.null(best)) stop("none of the candidate models could be estimated")
+  fits <- lapply(seq_len(nrow(grid)), function(i) {
+    f <- tryCatch(fit_one(grid$p[i], dd, grid$q[i], D = DD, drift = grid$drift[i]), error = function(e) NULL)
+    if (is.null(f) || !is.finite(f[[criterion]])) NULL else f
+  })
+  fits <- Filter(Negate(is.null), fits)
+  usable <- vapply(fits, invertible, logical(1))
+  if (any(usable)) fits <- fits[usable]
+  if (kind == "ARIMA" && period > 1) {                       # models with seasonal AR / MA terms
+    fits <- c(fits, list(tryCatch(
+      forecast::auto.arima(y, d = dd, D = DD, ic = criterion, approximation = FALSE,
+                           allowdrift = constant, allowmean = constant), error = function(e) NULL)))
+  }
+  fits <- Filter(Negate(is.null), fits)
+  if (length(fits) == 0) stop("none of the candidate models could be estimated")
+  fits <- fits[order(vapply(fits, function(f) f[[criterion]], numeric(1)))]
+  best <- fits[[1]]
+  attr(best, "search") <- list(
+    criterion = criterion, d = dd, D = DD, d_by_test = kind == "ARIMA" && auto_d == "auto",
+    table = data.frame(Model = vapply(fits, fc_bj_name, character(1), kind = kind),
+                       AICc = vapply(fits, function(f) f$aicc, numeric(1)),
+                       AIC = vapply(fits, function(f) f$aic, numeric(1)),
+                       BIC = vapply(fits, function(f) f$bic, numeric(1)), stringsAsFactors = FALSE))
   best
+}
+
+# Label for the search table: adds the equivalent simple model and the drift term,
+# for example "ARIMA(2,0,0) = AR(2)" or "ARIMA(0,1,1) with drift"
+fc_bj_name <- function(fit, kind) {
+  s <- fc_bj_label(fit, kind)
+  a <- fit$arma
+  if (kind == "ARIMA" && sum(a[c(3, 4, 6, 7)]) == 0 && a[1] + a[2] > 0) {
+    s <- paste(s, "=", fc_bj_label(fit, if (a[2] == 0) "AR" else if (a[1] == 0) "MA" else "ARMA"))
+  }
+  if ("drift" %in% names(fit$coef)) s <- paste(s, "with drift")
+  s
+}
+
+# Explains the result of the ARIMA search next to the result of the AR tab
+fc_bj_search_note <- function(fit) {
+  s <- attr(fit, "search")
+  if (is.null(s)) return(NULL)
+  lab <- c(aicc = "AICc", aic = "AIC", bic = "BIC")[[s$criterion]]
+  if (s$d + s$D > 0) {
+    how <- if (s$D > 0) "a seasonal difference was taken" else if (s$d_by_test)
+      "the unit-root test (ADF) says that the series is not stationary" else "you chose the differencing"
+    return(paste0("The series was differenced (d = ", s$d, if (s$D > 0) paste0(", D = ", s$D), ") because ", how,
+                  ". This is a different model from the AR, MA and ARMA tabs, which do not difference the series, and ",
+                  lab, " values with different differencing cannot be compared. Choose d = 0 (and seasonal period 1) to compare with those tabs."))
+  }
+  ar <- s$table[grepl("= AR(", s$table$Model, fixed = TRUE), ]
+  if (nrow(ar) == 0) return(NULL)
+  if (ar$Model[1] == s$table$Model[1]) return(paste0("No differencing was needed and the best model is a pure AR model, so the AR tab gives the same result for the same series: ", ar$Model[1], "."))
+  paste0("No differencing was needed. The best pure AR model (the result of the AR tab for the same series) is ", ar$Model[1], " with ", lab, " = ",
+         round(ar[[lab]][1], 2), "; ", s$table$Model[1], " is chosen because its ", lab, " is smaller (",
+         round(s$table[[lab]][1], 2), ").")
 }
 
 fc_bj_ui <- function(id, kind) {
@@ -1353,10 +1493,13 @@ fc_bj_ui <- function(id, kind) {
                         AR   = "Tries p = 1 to 6 and keeps the best model.",
                         MA   = "Tries q = 1 to 6 and keeps the best model.",
                         ARMA = "Tries p = 1 to 4 and q = 1 to 4 and keeps the best model.",
-                        "Uses auto.arima to search p, d and q (and the seasonal terms if the seasonal period is larger than 1).")
+                        "Tries every model of the AR, MA and ARMA tabs on the (differenced) series and keeps the best one. Seasonal terms are added if the seasonal period is larger than 1.")
   sidebarLayout(
     sidebarPanel(
-      fc_data_ui(ns), hr(),
+      fc_data_ui(ns),
+      if (kind == "ARIMA")
+        helpText("The sample data of this tab has a trend and is different from the sample of the AR, MA and ARMA tabs. To compare the tabs, upload the same file in each of them."),
+      hr(),
       if (kind == "ARIMA")
         numericInput(ns("period"), "Seasonal period (1 = no seasonality, 12 = monthly, 4 = quarterly)",
                      value = 1, min = 1, step = 1),
@@ -1367,6 +1510,9 @@ fc_bj_ui <- function(id, kind) {
         condition = sprintf("input['%s'] == 'auto'", ns("mode")),
         selectInput(ns("criterion"), "Choose the best model by",
                     choices = c("AICc" = "aicc", "AIC" = "aic", "BIC" = "bic")),
+        if (kind == "ARIMA")
+          selectInput(ns("auto_d"), "Differencing (d)",
+                      choices = c("Decide with a unit-root test (ADF)" = "auto", "d = 0" = "0", "d = 1" = "1", "d = 2" = "2")),
         helpText(search_note)),
       checkboxInput(ns("const"), "Include a constant (mean / drift)", value = TRUE),
       numericInput(ns("h"), "Periods ahead to forecast", value = 12, min = 1, max = 60, step = 1),
@@ -1387,6 +1533,7 @@ fc_bj_ui <- function(id, kind) {
                  h4("Error measures (in-sample fit)"), tableOutput(ns("error_table")),
                  plotOutput(ns("plot_fit"), height = "320px"),
                  plotOutput(ns("plot_resid"), height = "300px")),
+        tabPanel("Models compared", br(), uiOutput(ns("search_info")), tableOutput(ns("search_table"))),
         tabPanel("Forecast", br(), plotOutput(ns("plot_fc"), height = "380px"),
                  h4("Forecasts with 80% and 95% prediction intervals"), tableOutput(ns("fc_table"))),
         tabPanel("How it works", br(),
@@ -1415,7 +1562,8 @@ fc_bj_server <- function(id, kind) {
     series <- reactive({
       m <- period()
       validate(need(m >= 1, "The seasonal period must be 1 or more."))
-      validate(need(length(d()) >= 2 * m + 4, "Not enough data for this seasonal period."))
+      validate(need(length(d()) >= 2 * m + 4, "Not enough data for this seasonal period."),
+               need(length(unique(d())) > 1, "All demand values are the same, so there is nothing to model."))
       ts(d(), frequency = m)
     })
     
@@ -1427,7 +1575,8 @@ fc_bj_server <- function(id, kind) {
                          p = ival(input$p, 1L), d = ival(input$d, 0L), q = ival(input$q, 1L),
                          P = ival(input$P, 0L), D = ival(input$D, 0L), Q = ival(input$Q, 0L),
                          period = period(), constant = isTRUE(input$const),
-                         criterion = if (is.null(input$criterion)) "aicc" else input$criterion),
+                         criterion = if (is.null(input$criterion)) "aicc" else input$criterion,
+                         auto_d = if (is.null(input$auto_d)) "auto" else input$auto_d),
           error = function(e) e)
         validate(need(!inherits(res, "error"),
                       paste("The model could not be estimated:", if (inherits(res, "error")) conditionMessage(res) else "")))
@@ -1435,12 +1584,27 @@ fc_bj_server <- function(id, kind) {
       })
     })
     
+    # the series the model was fitted to (the data on the left may have changed since then)
+    fit_y <- eventReactive(input$run, series())
+    
     output$kpis <- renderUI({
       if (input$run == 0) return(p(em("Choose your settings and press 'Fit the model'.")))
       f <- fit()
       kpi <- function(lab, val, cls = "") div(class = paste("kpi", cls), div(class = "lab", lab), div(class = "val", val))
       tagList(kpi("Model", fc_bj_label(f, kind), "best"), kpi("AICc", round(f$aicc, 1)),
-              kpi("AIC", round(f$aic, 1)), kpi("BIC", round(f$bic, 1)))
+              kpi("AIC", round(f$aic, 1)), kpi("BIC", round(f$bic, 1)),
+              if (kind == "ARIMA" && !is.null(fc_bj_search_note(f))) p(fc_bj_search_note(f)))
+    })
+    
+    output$search_info <- renderUI({
+      s <- attr(fit(), "search")
+      if (is.null(s)) return(p(em("Choose 'Find the best model' to see the models that were compared.")))
+      p("The best 15 of the ", nrow(s$table), " models that could be estimated, sorted by ",
+        strong(c(aicc = "AICc", aic = "AIC", bic = "BIC")[[s$criterion]]), " (smaller is better).")
+    })
+    output$search_table <- renderTable({
+      s <- attr(fit(), "search"); req(s)
+      head(cbind(Rank = seq_len(nrow(s$table)), s$table), 15)
     })
     
     output$plot_ts <- renderPlot({
@@ -1489,12 +1653,12 @@ fc_bj_server <- function(id, kind) {
     }, digits = 3)
     
     output$error_table <- renderTable({
-      e <- fc_errors(as.numeric(series()), as.numeric(fitted(fit())))
+      e <- fc_errors(as.numeric(fit_y()), as.numeric(fitted(fit())))
       data.frame(Measure = c("MAD", "MSE", "MAPE (%)"), Value = round(unname(e$values), 2))
     })
     
     output$plot_fit <- renderPlot({
-      y <- series()
+      y <- fit_y()
       plot(y, type = "o", pch = 16, col = "grey30", xlab = "Time", ylab = "Demand",
            main = "Actual demand and fitted values")
       lines(fitted(fit()), col = "#0f766e", lwd = 2)
@@ -1505,14 +1669,14 @@ fc_bj_server <- function(id, kind) {
       acf(residuals(fit()), main = "ACF of the residuals", col = "#0f766e", lwd = 2)
     })
     
-    fc <- reactive({ req(input$h); forecast::forecast(fit(), h = as.integer(input$h)) })
+    fc <- reactive({ req(input$h); forecast::forecast(fit(), h = fc_h(input$h)) })
     
     output$plot_fc <- renderPlot(plot(fc(), main = paste("Forecast from", fc_bj_label(fit(), kind)),
                                       xlab = "Time", ylab = "Demand"))
     
     output$fc_table <- renderTable({
       f <- fc()
-      data.frame(Period = length(series()) + seq_along(f$mean), Forecast = round(as.numeric(f$mean), 2),
+      data.frame(Period = length(fit_y()) + seq_along(f$mean), Forecast = round(as.numeric(f$mean), 2),
                  `Lo 80` = round(as.numeric(f$lower[, 1]), 2), `Hi 80` = round(as.numeric(f$upper[, 1]), 2),
                  `Lo 95` = round(as.numeric(f$lower[, 2]), 2), `Hi 95` = round(as.numeric(f$upper[, 2]), 2),
                  check.names = FALSE)

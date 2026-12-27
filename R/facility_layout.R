@@ -199,7 +199,7 @@ fl_from_to_ui <- function(id) {
 fl_from_to_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    rv <- reactiveValues(tick = 0L)
+    rv <- reactiveValues(tick = 0L)        # part of the cell ids, so Reset really brings back the sample
 
     observeEvent(input$reset, {
       updateNumericInput(session, "n", value = 5)
@@ -214,19 +214,19 @@ fl_from_to_server <- function(id) {
 
     output$trips_grid <- renderUI({
       rv$tick; nm <- dept_names()
-      fl_matrix_grid_ui(ns, "tr", nm, nm, fl_ft_sample_trips, input, zero_diag = TRUE)
+      fl_matrix_grid_ui(ns, paste0("tr", rv$tick), nm, nm, fl_ft_sample_trips, input, zero_diag = TRUE)
     })
     output$dist_grid <- renderUI({
       rv$tick; nm <- dept_names()
-      fl_matrix_grid_ui(ns, "ds", nm, nm, fl_ft_sample_dist, input, zero_diag = TRUE)
+      fl_matrix_grid_ui(ns, paste0("ds", rv$tick), nm, nm, fl_ft_sample_dist, input, zero_diag = TRUE)
     })
 
     res <- reactive({
       n <- n_dept()
       req(!is.null(input$unit_cost), !is.na(input$unit_cost))
       validate(need(input$unit_cost >= 0, "Cost per unit distance cannot be negative."))
-      tr <- fl_read_num_matrix(input, "tr", n, n, fl_ft_sample_trips, zero_diag = TRUE)
-      ds <- fl_read_num_matrix(input, "ds", n, n, fl_ft_sample_dist, zero_diag = TRUE)
+      tr <- fl_read_num_matrix(input, paste0("tr", rv$tick), n, n, fl_ft_sample_trips, zero_diag = TRUE)
+      ds <- fl_read_num_matrix(input, paste0("ds", rv$tick), n, n, fl_ft_sample_dist, zero_diag = TRUE)
       validate(need(!anyNA(tr) && all(tr >= 0), "All trips must be non-negative numbers."),
                need(!anyNA(ds) && all(ds >= 0), "All distances must be non-negative numbers."))
       top_k <- if (is.null(input$top_k) || is.na(input$top_k)) 3L else max(1L, as.integer(input$top_k))
@@ -390,7 +390,7 @@ fl_assignment_ui <- function(id) {
 fl_assignment_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    rv <- reactiveValues(tick = 0L)
+    rv <- reactiveValues(tick = 0L)        # part of the cell ids, so Reset really brings back the sample
 
     observeEvent(input$reset, {
       updateNumericInput(session, "m", value = 4)
@@ -407,7 +407,7 @@ fl_assignment_server <- function(id) {
 
     output$cost_grid <- renderUI({
       rv$tick
-      fl_matrix_grid_ui(ns, "asg", m_names(), k_names(), fl_asgn_sample, input, text_mode = TRUE)
+      fl_matrix_grid_ui(ns, paste0("asg", rv$tick), m_names(), k_names(), fl_asgn_sample, input, text_mode = TRUE)
     })
 
     sol <- reactive({
@@ -415,7 +415,7 @@ fl_assignment_server <- function(id) {
       raw <- matrix("", nrow = m, ncol = k)
       for (i in seq_len(m)) {
         for (j in seq_len(k)) {
-          v <- input[[paste0("asg_", i, "_", j)]]
+          v <- input[[paste0("asg", rv$tick, "_", i, "_", j)]]
           raw[i, j] <- if (is.null(v)) {
             if (i <= nrow(fl_asgn_sample) && j <= ncol(fl_asgn_sample)) fl_asgn_sample[i, j] else "10"
           } else v
@@ -589,7 +589,7 @@ fl_craft_ui <- function(id) {
 fl_craft_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    rv <- reactiveValues(tick = 0L)
+    rv <- reactiveValues(tick = 0L)        # part of the cell ids, so Reset really brings back the sample
 
     observeEvent(input$reset, {
       updateNumericInput(session, "n", value = 5)
@@ -604,15 +604,15 @@ fl_craft_server <- function(id) {
         def_n <- if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$name[i] else LETTERS[i]
         def_x <- if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$x[i] else ((i - 1) %% 3) * 2 + 1
         def_y <- if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$y[i] else ((i - 1) %/% 3) * 2 + 1
-        kn <- isolate(input[[paste0("cn_", i)]])
-        kx <- isolate(input[[paste0("cx_", i)]])
-        ky <- isolate(input[[paste0("cy_", i)]])
+        kn <- isolate(input[[paste0("cn", rv$tick, "_", i)]])
+        kx <- isolate(input[[paste0("cx", rv$tick, "_", i)]])
+        ky <- isolate(input[[paste0("cy", rv$tick, "_", i)]])
         fluidRow(
-          column(4, textInput(ns(paste0("cn_", i)), if (i == 1) "Dept" else NULL,
+          column(4, textInput(ns(paste0("cn", rv$tick, "_", i)), if (i == 1) "Dept" else NULL,
                               value = if (!is.null(kn)) kn else def_n)),
-          column(4, numericInput(ns(paste0("cx_", i)), if (i == 1) "x" else NULL,
+          column(4, numericInput(ns(paste0("cx", rv$tick, "_", i)), if (i == 1) "x" else NULL,
                                  value = if (!is.null(kx)) kx else def_x)),
-          column(4, numericInput(ns(paste0("cy_", i)), if (i == 1) "y" else NULL,
+          column(4, numericInput(ns(paste0("cy", rv$tick, "_", i)), if (i == 1) "y" else NULL,
                                  value = if (!is.null(ky)) ky else def_y))
         )
       })
@@ -621,18 +621,18 @@ fl_craft_server <- function(id) {
     coords <- reactive({
       n <- n_dept()
       nm <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("cn_", i)]]
+        v <- input[[paste0("cn", rv$tick, "_", i)]]
         if (is.null(v) || !nzchar(trimws(v))) {
           if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$name[i] else LETTERS[i]
         } else trimws(v)
       }, character(1))
       xv <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("cx_", i)]]
+        v <- input[[paste0("cx", rv$tick, "_", i)]]
         if (is.null(v)) (if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$x[i] else ((i - 1) %% 3) * 2 + 1)
         else as.numeric(v)
       }, numeric(1))
       yv <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("cy_", i)]]
+        v <- input[[paste0("cy", rv$tick, "_", i)]]
         if (is.null(v)) (if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$y[i] else ((i - 1) %/% 3) * 2 + 1)
         else as.numeric(v)
       }, numeric(1))
@@ -642,12 +642,12 @@ fl_craft_server <- function(id) {
 
     output$flow_grid <- renderUI({
       rv$tick; nm <- coords()$name
-      fl_matrix_grid_ui(ns, "cf", nm, nm, fl_craft_sample_flow, input, zero_diag = TRUE)
+      fl_matrix_grid_ui(ns, paste0("cf", rv$tick), nm, nm, fl_craft_sample_flow, input, zero_diag = TRUE)
     })
 
     res <- reactive({
       c_df <- coords(); n <- nrow(c_df)
-      flow <- fl_read_num_matrix(input, "cf", n, n, fl_craft_sample_flow, zero_diag = TRUE)
+      flow <- fl_read_num_matrix(input, paste0("cf", rv$tick), n, n, fl_craft_sample_flow, zero_diag = TRUE)
       validate(need(!anyNA(flow) && all(flow >= 0), "All flows must be non-negative numbers."))
       list(sol = fl_craft_solve(c_df, flow), flow = flow)
     })

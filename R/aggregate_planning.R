@@ -35,6 +35,7 @@ ap_css <- tags$style(HTML("
              border-radius:12px;margin:14px 0 16px 0;}
   .ap-banner h2{margin:0 0 4px 0;font-size:24px;font-weight:700;}
   .ap-banner p{margin:0;opacity:.92;}
+  .ap-tbl{overflow-x:auto;}
   .ap-tbl td,.ap-tbl th{text-align:right;} .ap-tbl td:first-child,.ap-tbl th:first-child{text-align:left;}
   .ap-note{background:#ecfdf5;border-left:4px solid #14b8a6;padding:8px 12px;margin:8px 0 14px 0;
            border-radius:4px;color:#134e4a;}
@@ -60,16 +61,22 @@ ap_sample <- data.frame(
 # (by name first, otherwise by position). Returns a data frame with the
 # columns Period, Demand and Working days.
 ap_read_file <- function(path, name) {
-  if (grepl("\\.xlsx?$", name, ignore.case = TRUE)) {
-    df <- as.data.frame(read_excel(path))
-  } else {
-    df <- read.csv(path, check.names = FALSE)
-    if (ncol(df) == 1) df <- read.csv2(path, check.names = FALSE)   # ; separated files
-  }
+  df <- tryCatch({
+    if (grepl("\\.xlsx?$", name, ignore.case = TRUE)) {
+      as.data.frame(read_excel(path))
+    } else {
+      x <- read.csv(path, check.names = FALSE)
+      if (ncol(x) == 1) x <- read.csv2(path, check.names = FALSE)   # ; separated files
+      x
+    }
+  }, error = function(e) NULL)
+  validate(need(!is.null(df), "The file could not be read. Please upload a .csv, .xls or .xlsx file."))
+  df <- df[rowSums(!is.na(df) & df != "") > 0, , drop = FALSE]          # drop empty rows
   validate(need(ncol(df) >= 2, "The file needs at least a demand and a working-days column."))
   cols <- names(df)
   is_num <- vapply(df, is.numeric, logical(1))
-  is_id <- grepl("period|month|week|name", cols, ignore.case = TRUE)   # period-name column
+  is_id <- grepl("period|month|week|name", cols, ignore.case = TRUE) &
+    !grepl("demand|forecast|day", cols, ignore.case = TRUE)              # period-name column (not e.g. "Monthly demand")
   num_cols <- cols[is_num & !is_id]
 
   dem_col  <- num_cols[grep("demand|forecast", num_cols, ignore.case = TRUE)][1]
@@ -87,7 +94,10 @@ ap_read_file <- function(path, name) {
                     Demand = as.numeric(df[[dem_col]]),
                     `Working days` = as.numeric(df[[days_col]]),
                     check.names = FALSE)
-  out[stats::complete.cases(out), , drop = FALSE]
+  miss <- which(is.na(out$Demand) | is.na(out$`Working days`))
+  validate(need(length(miss) == 0, paste0("Demand or working days is missing in row ", paste(miss, collapse = ", "),
+                                          " of the file. Please fill it in; every period needs both values.")))
+  out
 }
 
 # ---------- Net demand ----------
@@ -164,11 +174,9 @@ ap_num <- function(x, digits = 2) {
   }, character(1))
 }
 
-# Plan table for the screen. Columns that are never used are removed.
+# Plan table for the screen. All columns are shown; the user can hide any of them
+# with the "Show / hide columns" menu (R/table_columns.R).
 ap_display <- function(tab) {
-  for (col in c("Overtime", "Subcontracted", "Idle capacity")) {
-    if (all(abs(tab[[col]]) < 1e-7)) tab[[col]] <- NULL
-  }
   out <- tab
   for (j in seq_along(out)) if (is.numeric(out[[j]])) out[[j]] <- ap_num(out[[j]])
   out
@@ -527,7 +535,8 @@ ap_tr_cheapest <- function(s) {
 ap_tr_optimal <- function(s) {
   res <- lpSolve::lp.transport(s$cost, "min",
                                row.signs = rep("=", length(s$cap)), row.rhs = s$cap,
-                               col.signs = rep("=", length(s$dem)), col.rhs = s$dem)
+                               col.signs = rep("=", length(s$dem)), col.rhs = s$dem,
+                               integers = NULL)   # capacities can be fractional; integer flows would never finish
   if (res$status != 0) return(NULL)
   x <- res$solution
   x[abs(x) < 1e-7] <- 0
@@ -849,11 +858,12 @@ aggregate_planning_server <- function(id) {
     K_value <- reactive({
       if (input$k_mode == "direct") {
         req(input$K)
+        validate(need(input$K > 0, "K (units per worker per day) must be greater than zero."))
         input$K
       } else {
         req(input$past_units, input$past_workers, input$past_days)
-        validate(need(input$past_workers > 0 && input$past_days > 0,
-                      "Number of workers and working days must be positive."))
+        validate(need(input$past_workers > 0 && input$past_days > 0 && input$past_units > 0,
+                      "Units produced, number of workers and working days must be positive."))
         input$past_units / (input$past_workers * input$past_days)
       }
     })

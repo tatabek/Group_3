@@ -2186,22 +2186,28 @@
   },
   "files": {
     "app.R": {
-      "checksum": "5a5b04ba985f5bc41b71fc2c0becc95b"
+      "checksum": "aa607cf029d3f22d0edbf1f374764aad"
     },
     "R/aggregate_planning.R": {
-      "checksum": "67e6bac03a966d5e240fc5e418f9e24e"
+      "checksum": "f88bc1d7a30a2d341782b97d22de045a"
     },
     "R/facility_layout.R": {
-      "checksum": "8ad91a1202f0a44a20094673c7a61a27"
+      "checksum": "e1150f9c4762847fb9a4078d6609945d"
     },
     "R/facility_location.R": {
-      "checksum": "85aef6daa7d59fa1b6398307a0f32da9"
+      "checksum": "1c9ddce89f41c55a7757898eb706c043"
     },
     "R/forecasting.R": {
-      "checksum": "9aa75545eeb3ae6c769fc36d8767ca8d"
+      "checksum": "eb29ae41bb630c9f9d6125afce83cbcd"
+    },
+    "R/inventory_planning.R": {
+      "checksum": "079f27cd446199af474187dd1f5db310"
+    },
+    "R/table_columns.R": {
+      "checksum": "fc8d7caaeddda5264e389a8f32e19a08"
     },
     "README.md": {
-      "checksum": "c5910a7615f1ff304597012551b7c52a"
+      "checksum": "581449ab4ea4fa55893fe951f3803c39"
     }
   },
   "users": null

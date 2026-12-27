@@ -355,13 +355,14 @@ loc_weiszfeld_solve <- function(pts, tol = 1e-4, max_iter = 100L) {
     d <- sqrt((x - px)^2 + (y - py)^2)
     hit <- which(d < 1e-10)
     if (length(hit) > 0) {
-      m <- hit[1]; other <- setdiff(seq_along(px), m)
+      m <- hit[1]; other <- setdiff(seq_along(px), hit)      # points on the same spot act as one point
+      wm <- sum(w[hit])
       if (length(other) == 0) { converged <- TRUE; stop_note <- "Optimal at existing point"; break }
       dm <- sqrt((px[m] - px[other])^2 + (py[m] - py[other])^2)
       rx <- sum(w[other] * (px[other] - px[m]) / dm)
       ry <- sum(w[other] * (py[other] - py[m]) / dm)
       R_norm <- sqrt(rx^2 + ry^2)
-      if (R_norm <= w[m] + 1e-10) {
+      if (R_norm <= wm + 1e-10) {
         converged <- TRUE
         stop_note <- paste0("Optimal at existing point ", pts$name[m])
         rows[[length(rows) + 1L]] <- data.frame(Iteration = k, x = px[m], y = py[m],
@@ -371,8 +372,8 @@ loc_weiszfeld_solve <- function(pts, tol = 1e-4, max_iter = 100L) {
         break
       }
       gamma <- sum(w[other] / dm)
-      x_new <- px[m] + max(0, 1 - w[m] / R_norm) * rx / gamma
-      y_new <- py[m] + max(0, 1 - w[m] / R_norm) * ry / gamma
+      x_new <- px[m] + max(0, 1 - wm / R_norm) * rx / gamma
+      y_new <- py[m] + max(0, 1 - wm / R_norm) * ry / gamma
     } else {
       inv_d <- w / d; denom <- sum(inv_d)
       x_new <- sum(inv_d * px) / denom
@@ -446,6 +447,7 @@ facility_location_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
+    # Reset increases the tick; it is part of the cell ids, so the sample values really come back
     # ---------- Weighted factor rating ----------
     wfr_rv <- reactiveValues(tick = 0L)
     observeEvent(input$wfr_reset, {
@@ -464,17 +466,17 @@ facility_location_server <- function(id) {
       wfr_rv$tick; nf <- wfr_nf(); ns_val <- wfr_ns(); sn <- wfr_snames()
       hdr <- tags$tr(tags$th("Factor"), tags$th("Weight"), lapply(sn, tags$th))
       rows <- lapply(seq_len(nf), function(i) {
-        kn <- isolate(input[[paste0("wf_n_", i)]])
-        kw <- isolate(input[[paste0("wf_w_", i)]])
+        kn <- isolate(input[[paste0("wf_n", wfr_rv$tick, "_", i)]])
+        kw <- isolate(input[[paste0("wf_w", wfr_rv$tick, "_", i)]])
         cells <- lapply(seq_len(ns_val), function(j) {
-          ks <- isolate(input[[paste0("wf_s_", i, "_", j)]])
-          tags$td(numericInput(ns(paste0("wf_s_", i, "_", j)), NULL,
+          ks <- isolate(input[[paste0("wf_s", wfr_rv$tick, "_", i, "_", j)]])
+          tags$td(numericInput(ns(paste0("wf_s", wfr_rv$tick, "_", i, "_", j)), NULL,
                                value = if (!is.null(ks)) ks else loc_wfr_sample_scores[i, j], min = 0, width = "72px"))
         })
         tags$tr(
-          tags$td(textInput(ns(paste0("wf_n_", i)), NULL,
+          tags$td(textInput(ns(paste0("wf_n", wfr_rv$tick, "_", i)), NULL,
                             value = if (!is.null(kn)) kn else loc_wfr_sample_factors$factor[i], width = "170px")),
-          tags$td(numericInput(ns(paste0("wf_w_", i)), NULL,
+          tags$td(numericInput(ns(paste0("wf_w", wfr_rv$tick, "_", i)), NULL,
                                value = if (!is.null(kw)) kw else loc_wfr_sample_factors$weight[i], min = 0, step = 0.05, width = "74px")),
           cells
         )
@@ -485,15 +487,15 @@ facility_location_server <- function(id) {
     wfr_res <- reactive({
       nf <- wfr_nf(); ns_val <- wfr_ns(); sn <- wfr_snames()
       facs <- vapply(seq_len(nf), function(i) {
-        v <- input[[paste0("wf_n_", i)]]
+        v <- input[[paste0("wf_n", wfr_rv$tick, "_", i)]]
         if (is.null(v) || !nzchar(trimws(v))) loc_wfr_sample_factors$factor[i] else trimws(v)
       }, character(1))
       wts <- vapply(seq_len(nf), function(i) {
-        v <- input[[paste0("wf_w_", i)]]; if (is.null(v)) loc_wfr_sample_factors$weight[i] else as.numeric(v)
+        v <- input[[paste0("wf_w", wfr_rv$tick, "_", i)]]; if (is.null(v)) loc_wfr_sample_factors$weight[i] else as.numeric(v)
       }, numeric(1))
       scores <- matrix(0, nrow = nf, ncol = ns_val)
       for (i in seq_len(nf)) for (j in seq_len(ns_val)) {
-        v <- input[[paste0("wf_s_", i, "_", j)]]
+        v <- input[[paste0("wf_s", wfr_rv$tick, "_", i, "_", j)]]
         scores[i, j] <- if (is.null(v)) loc_wfr_sample_scores[i, j] else as.numeric(v)
       }
       validate(need(!anyNA(wts) && all(wts >= 0) && sum(wts) > 0, "Weights must be non-negative and not all zero."),
@@ -553,15 +555,15 @@ facility_location_server <- function(id) {
     output$be_inputs <- renderUI({
       be_rv$tick; n <- be_ns()
       lapply(seq_len(n), function(i) {
-        kn <- isolate(input[[paste0("be_n_", i)]])
-        kf <- isolate(input[[paste0("be_f_", i)]])
-        kv <- isolate(input[[paste0("be_v_", i)]])
+        kn <- isolate(input[[paste0("be_n", be_rv$tick, "_", i)]])
+        kf <- isolate(input[[paste0("be_f", be_rv$tick, "_", i)]])
+        kv <- isolate(input[[paste0("be_v", be_rv$tick, "_", i)]])
         fluidRow(
-          column(4, textInput(ns(paste0("be_n_", i)), if (i == 1) "Site" else NULL,
+          column(4, textInput(ns(paste0("be_n", be_rv$tick, "_", i)), if (i == 1) "Site" else NULL,
                               value = if (!is.null(kn)) kn else loc_be_sample$site[i])),
-          column(4, numericInput(ns(paste0("be_f_", i)), if (i == 1) "Fixed cost" else NULL,
+          column(4, numericInput(ns(paste0("be_f", be_rv$tick, "_", i)), if (i == 1) "Fixed cost" else NULL,
                                  value = if (!is.null(kf)) kf else loc_be_sample$fc[i], min = 0)),
-          column(4, numericInput(ns(paste0("be_v_", i)), if (i == 1) "Var. cost" else NULL,
+          column(4, numericInput(ns(paste0("be_v", be_rv$tick, "_", i)), if (i == 1) "Var. cost" else NULL,
                                  value = if (!is.null(kv)) kv else loc_be_sample$vc[i], min = 0))
         )
       })
@@ -572,13 +574,13 @@ facility_location_server <- function(id) {
       req(!is.null(input$be_Q), !is.na(input$be_Q))
       validate(need(input$be_Q >= 0, "Volume Q cannot be negative."))
       sn <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("be_n_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_be_sample$site[i] else trimws(v)
+        v <- input[[paste0("be_n", be_rv$tick, "_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_be_sample$site[i] else trimws(v)
       }, character(1))
       fc <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("be_f_", i)]]; if (is.null(v)) loc_be_sample$fc[i] else as.numeric(v)
+        v <- input[[paste0("be_f", be_rv$tick, "_", i)]]; if (is.null(v)) loc_be_sample$fc[i] else as.numeric(v)
       }, numeric(1))
       vc <- vapply(seq_len(n), function(i) {
-        v <- input[[paste0("be_v_", i)]]; if (is.null(v)) loc_be_sample$vc[i] else as.numeric(v)
+        v <- input[[paste0("be_v", be_rv$tick, "_", i)]]; if (is.null(v)) loc_be_sample$vc[i] else as.numeric(v)
       }, numeric(1))
       validate(need(!anyNA(fc) && all(fc >= 0), "Fixed costs must be non-negative."),
                need(!anyNA(vc) && all(vc >= 0), "Variable costs must be non-negative."))
@@ -661,16 +663,16 @@ facility_location_server <- function(id) {
     output$ld_pts_ui <- renderUI({
       ld_rv$tick; n <- ld_np()
       lapply(seq_len(n), function(i) {
-        kn <- isolate(input[[paste0("ld_pn_", i)]]); kx <- isolate(input[[paste0("ld_px_", i)]])
-        ky <- isolate(input[[paste0("ld_py_", i)]]); kw <- isolate(input[[paste0("ld_pw_", i)]])
+        kn <- isolate(input[[paste0("ld_pn", ld_rv$tick, "_", i)]]); kx <- isolate(input[[paste0("ld_px", ld_rv$tick, "_", i)]])
+        ky <- isolate(input[[paste0("ld_py", ld_rv$tick, "_", i)]]); kw <- isolate(input[[paste0("ld_pw", ld_rv$tick, "_", i)]])
         fluidRow(
-          column(3, textInput(ns(paste0("ld_pn_", i)), if (i == 1) "Point" else NULL,
+          column(3, textInput(ns(paste0("ld_pn", ld_rv$tick, "_", i)), if (i == 1) "Point" else NULL,
                               value = if (!is.null(kn)) kn else loc_sample_pts$name[i])),
-          column(3, numericInput(ns(paste0("ld_px_", i)), if (i == 1) "x" else NULL,
+          column(3, numericInput(ns(paste0("ld_px", ld_rv$tick, "_", i)), if (i == 1) "x" else NULL,
                                  value = if (!is.null(kx)) kx else loc_sample_pts$x[i])),
-          column(3, numericInput(ns(paste0("ld_py_", i)), if (i == 1) "y" else NULL,
+          column(3, numericInput(ns(paste0("ld_py", ld_rv$tick, "_", i)), if (i == 1) "y" else NULL,
                                  value = if (!is.null(ky)) ky else loc_sample_pts$y[i])),
-          column(3, numericInput(ns(paste0("ld_pw_", i)), if (i == 1) "Load" else NULL,
+          column(3, numericInput(ns(paste0("ld_pw", ld_rv$tick, "_", i)), if (i == 1) "Load" else NULL,
                                  value = if (!is.null(kw)) kw else loc_sample_pts$w[i], min = 0))
         )
       })
@@ -679,14 +681,14 @@ facility_location_server <- function(id) {
     output$ld_cands_ui <- renderUI({
       ld_rv$tick; n <- ld_nc()
       lapply(seq_len(n), function(i) {
-        kn <- isolate(input[[paste0("ld_cn_", i)]]); kx <- isolate(input[[paste0("ld_cx_", i)]])
-        ky <- isolate(input[[paste0("ld_cy_", i)]])
+        kn <- isolate(input[[paste0("ld_cn", ld_rv$tick, "_", i)]]); kx <- isolate(input[[paste0("ld_cx", ld_rv$tick, "_", i)]])
+        ky <- isolate(input[[paste0("ld_cy", ld_rv$tick, "_", i)]])
         fluidRow(
-          column(4, textInput(ns(paste0("ld_cn_", i)), if (i == 1) "Site" else NULL,
+          column(4, textInput(ns(paste0("ld_cn", ld_rv$tick, "_", i)), if (i == 1) "Site" else NULL,
                               value = if (!is.null(kn)) kn else loc_sample_cands$name[i])),
-          column(4, numericInput(ns(paste0("ld_cx_", i)), if (i == 1) "x" else NULL,
+          column(4, numericInput(ns(paste0("ld_cx", ld_rv$tick, "_", i)), if (i == 1) "x" else NULL,
                                  value = if (!is.null(kx)) kx else loc_sample_cands$x[i])),
-          column(4, numericInput(ns(paste0("ld_cy_", i)), if (i == 1) "y" else NULL,
+          column(4, numericInput(ns(paste0("ld_cy", ld_rv$tick, "_", i)), if (i == 1) "y" else NULL,
                                  value = if (!is.null(ky)) ky else loc_sample_cands$y[i]))
         )
       })
@@ -696,19 +698,19 @@ facility_location_server <- function(id) {
       np <- ld_np(); nc <- ld_nc()
       pts <- data.frame(
         name = make.unique(vapply(seq_len(np), function(i) {
-          v <- input[[paste0("ld_pn_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_pts$name[i] else trimws(v)
+          v <- input[[paste0("ld_pn", ld_rv$tick, "_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_pts$name[i] else trimws(v)
         }, character(1))),
-        x = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_px_", i)]]; if (is.null(v)) loc_sample_pts$x[i] else as.numeric(v) }, numeric(1)),
-        y = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_py_", i)]]; if (is.null(v)) loc_sample_pts$y[i] else as.numeric(v) }, numeric(1)),
-        w = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_pw_", i)]]; if (is.null(v)) loc_sample_pts$w[i] else as.numeric(v) }, numeric(1)),
+        x = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_px", ld_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$x[i] else as.numeric(v) }, numeric(1)),
+        y = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_py", ld_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$y[i] else as.numeric(v) }, numeric(1)),
+        w = vapply(seq_len(np), function(i) { v <- input[[paste0("ld_pw", ld_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$w[i] else as.numeric(v) }, numeric(1)),
         stringsAsFactors = FALSE
       )
       cands <- data.frame(
         name = make.unique(vapply(seq_len(nc), function(i) {
-          v <- input[[paste0("ld_cn_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_cands$name[i] else trimws(v)
+          v <- input[[paste0("ld_cn", ld_rv$tick, "_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_cands$name[i] else trimws(v)
         }, character(1))),
-        x = vapply(seq_len(nc), function(i) { v <- input[[paste0("ld_cx_", i)]]; if (is.null(v)) loc_sample_cands$x[i] else as.numeric(v) }, numeric(1)),
-        y = vapply(seq_len(nc), function(i) { v <- input[[paste0("ld_cy_", i)]]; if (is.null(v)) loc_sample_cands$y[i] else as.numeric(v) }, numeric(1)),
+        x = vapply(seq_len(nc), function(i) { v <- input[[paste0("ld_cx", ld_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_cands$x[i] else as.numeric(v) }, numeric(1)),
+        y = vapply(seq_len(nc), function(i) { v <- input[[paste0("ld_cy", ld_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_cands$y[i] else as.numeric(v) }, numeric(1)),
         stringsAsFactors = FALSE
       )
       validate(need(!anyNA(pts$x) && !anyNA(pts$y) && !anyNA(pts$w), "Fill in x, y and Load for every point."),
@@ -794,16 +796,16 @@ facility_location_server <- function(id) {
     output$sf_pts_ui <- renderUI({
       sf_rv$tick; n <- sf_np()
       lapply(seq_len(n), function(i) {
-        kn <- isolate(input[[paste0("sf_pn_", i)]]); kx <- isolate(input[[paste0("sf_px_", i)]])
-        ky <- isolate(input[[paste0("sf_py_", i)]]); kw <- isolate(input[[paste0("sf_pw_", i)]])
+        kn <- isolate(input[[paste0("sf_pn", sf_rv$tick, "_", i)]]); kx <- isolate(input[[paste0("sf_px", sf_rv$tick, "_", i)]])
+        ky <- isolate(input[[paste0("sf_py", sf_rv$tick, "_", i)]]); kw <- isolate(input[[paste0("sf_pw", sf_rv$tick, "_", i)]])
         fluidRow(
-          column(3, textInput(ns(paste0("sf_pn_", i)), if (i == 1) "Point" else NULL,
+          column(3, textInput(ns(paste0("sf_pn", sf_rv$tick, "_", i)), if (i == 1) "Point" else NULL,
                               value = if (!is.null(kn)) kn else loc_sample_pts$name[i])),
-          column(3, numericInput(ns(paste0("sf_px_", i)), if (i == 1) "x" else NULL,
+          column(3, numericInput(ns(paste0("sf_px", sf_rv$tick, "_", i)), if (i == 1) "x" else NULL,
                                  value = if (!is.null(kx)) kx else loc_sample_pts$x[i])),
-          column(3, numericInput(ns(paste0("sf_py_", i)), if (i == 1) "y" else NULL,
+          column(3, numericInput(ns(paste0("sf_py", sf_rv$tick, "_", i)), if (i == 1) "y" else NULL,
                                  value = if (!is.null(ky)) ky else loc_sample_pts$y[i])),
-          column(3, numericInput(ns(paste0("sf_pw_", i)), if (i == 1) "Weight" else NULL,
+          column(3, numericInput(ns(paste0("sf_pw", sf_rv$tick, "_", i)), if (i == 1) "Weight" else NULL,
                                  value = if (!is.null(kw)) kw else loc_sample_pts$w[i], min = 0))
         )
       })
@@ -813,11 +815,11 @@ facility_location_server <- function(id) {
       n <- sf_np()
       pts <- data.frame(
         name = make.unique(vapply(seq_len(n), function(i) {
-          v <- input[[paste0("sf_pn_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_pts$name[i] else trimws(v)
+          v <- input[[paste0("sf_pn", sf_rv$tick, "_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_sample_pts$name[i] else trimws(v)
         }, character(1))),
-        x = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_px_", i)]]; if (is.null(v)) loc_sample_pts$x[i] else as.numeric(v) }, numeric(1)),
-        y = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_py_", i)]]; if (is.null(v)) loc_sample_pts$y[i] else as.numeric(v) }, numeric(1)),
-        w = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_pw_", i)]]; if (is.null(v)) loc_sample_pts$w[i] else as.numeric(v) }, numeric(1)),
+        x = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_px", sf_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$x[i] else as.numeric(v) }, numeric(1)),
+        y = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_py", sf_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$y[i] else as.numeric(v) }, numeric(1)),
+        w = vapply(seq_len(n), function(i) { v <- input[[paste0("sf_pw", sf_rv$tick, "_", i)]]; if (is.null(v)) loc_sample_pts$w[i] else as.numeric(v) }, numeric(1)),
         stringsAsFactors = FALSE
       )
       validate(need(!anyNA(pts$x) && !anyNA(pts$y) && !anyNA(pts$w), "Fill in x, y and Weight for every point."),

@@ -3,17 +3,18 @@
 
 ## Members
 | Name | GitHub username |
-
+|---|---|
 | Elif İrem Atabek | tatabek |
 | Sena Tuncer | senatuncer |
 | Meltem Derya Çetin | meltemderya |
-| Furkan Kaan - | kullanici4 |
+| Furkan Kaan Dursun | furkankaandursun |
 
 ## Modules
 - Forecasting
   - Stationary Series: Moving Average, Best N (MA), Weighted MA, Simple Exponential Smoothing, Seasonal Factors (Quick and Dirty)
   - Trend Series: Holt's Method
   - Seasonal Series: Seasonal Decomposition (MA), Winters' Method
+    (decomposition: classical calculation or the textbook steps of Nahmias, Section 2.9)
   - Box–Jenkins: AR, MA, ARMA, ARIMA (time series plot, ACF/PACF, parameter estimates, forecasts)
 - Aggregate Planning
   - Heuristic plans: zero-inventory (chase), constant workforce (level), mixed plan
@@ -28,6 +29,14 @@
   - Weighted factor rating and locational break-even analysis (total cost lines, crossover volumes, cheapest site at Q)
   - Load-distance (rectilinear or Euclidean) and centre of gravity
   - Single new facility: rectilinear minisum (weighted median rule with sorted coordinates & cumulative weights) and Euclidean minisum (iterative Weiszfeld started from gravity solution)
+- Inventory Planning
+  - ABC analysis: annual $ volume, cumulative %, adjustable class limits, Pareto chart
+  - EOQ and reorder point: Q*, annual costs, R (also when the lead time is longer than the cycle), policy table for all items
+  - Production lot size (EPQ): lot size, uptime, downtime, maximum inventory, annual cost
+  - All-units quantity discount: any number of price ranges, realizable EOQs, candidates, cost curves
+  - Single period (Newsvendor): critical ratio, normal or discrete demand, starting inventory
+
+Every result table has a "Show / hide columns" menu (R/table_columns.R).
 
 ## Data
 Forecasting: upload a .csv, .xls or .xlsx file with one demand column (e.g. Period, Demand).
@@ -37,8 +46,12 @@ Aggregate Planning: upload a .csv, .xls or .xlsx file with the columns Period, D
 
 Facility Layout & Facility Location (under the Facility menu): interactive editable tables with pre-loaded sample data.
 
+Inventory Planning: upload a .csv, .xls or .xlsx item list with the columns Item code, Annual demand and Unit cost.
+Optional columns: Order cost, Holding cost or Interest rate (%), Lead time (days), Production rate, Selling price, Salvage value.
+The single-item tabs also accept manual input.
+
 ## Packages
-shiny, readxl, forecast, lpSolve (no additional packages are required for Facility Layout or Facility Location).
+shiny, readxl, forecast, lpSolve (no additional packages are required for Facility Layout, Facility Location or Inventory Planning).
 Run `rsconnect::writeManifest()` if packages change before deploying.
 
 ## Live app
