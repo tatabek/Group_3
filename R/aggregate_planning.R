@@ -62,7 +62,7 @@ ap_sample <- data.frame(
 # columns Period, Demand and Working days.
 ap_read_file <- function(path, name) {
   df <- tryCatch({
-    if (grepl("\\.xlsx?$", name, ignore.case = TRUE)) {
+    if (grepl("\\.xlsx?$", to_lower(name))) {
       as.data.frame(read_excel(path))
     } else {
       x <- read.csv(path, check.names = FALSE)
@@ -75,12 +75,12 @@ ap_read_file <- function(path, name) {
   validate(need(ncol(df) >= 2, "The file needs at least a demand and a working-days column."))
   cols <- names(df)
   is_num <- vapply(df, is.numeric, logical(1))
-  is_id <- grepl("period|month|week|name", cols, ignore.case = TRUE) &
-    !grepl("demand|forecast|day", cols, ignore.case = TRUE)              # period-name column (not e.g. "Monthly demand")
+  is_id <- grepl("period|month|week|name", to_lower(cols)) &
+    !grepl("demand|forecast|day", to_lower(cols))              # period-name column (not e.g. "Monthly demand")
   num_cols <- cols[is_num & !is_id]
 
-  dem_col  <- num_cols[grep("demand|forecast", num_cols, ignore.case = TRUE)][1]
-  days_col <- num_cols[grep("day", num_cols, ignore.case = TRUE)][1]
+  dem_col  <- num_cols[grep("demand|forecast", to_lower(num_cols))][1]
+  days_col <- num_cols[grep("day", to_lower(num_cols))][1]
   if (is.na(dem_col)) dem_col <- setdiff(num_cols, days_col)[1]
   if (is.na(days_col)) days_col <- setdiff(num_cols, dem_col)[1]
   validate(need(!is.na(dem_col) && !is.na(days_col),
@@ -782,7 +782,7 @@ aggregate_planning_ui <- function(id) {
         ),
         div(style = "margin-bottom:10px;", downloadLink(ns("sample_csv"), "Download the sample file to see the format")),
         textAreaInput(ns("period_names"), lab("Period names", "One name per line. They are filled in from the data and only used in tables and charts."),
-                      rows = 6, resize = "vertical"),
+                      value = paste(ap_sample$Period, collapse = "\n"), rows = 6, resize = "vertical"),
 
         step_h(2, "Productivity"),
         radioButtons(ns("k_mode"), lab("Output of one worker per day (K)", "How many units one worker makes in one working day."),
@@ -925,8 +925,11 @@ aggregate_planning_server <- function(id) {
     })
 
     # ---------- Run button: every method uses the inputs of the last Run ----------
+    mixed_default <- function(n) c(1, ceiling(n / 2) + 1)
+    # the field of the mixed plan can arrive after Run on a slow connection; then its default is used
+    mixed_now <- function(n) if ("mixed_change" %in% names(input)) as.integer(input$mixed_change) else mixed_default(n)
     snap <- eventReactive(input$run, list(
-      p = params_now(), nm = periods(), mixed = as.integer(input$mixed_change), lp = input$lp_options,
+      p = params_now(), nm = periods(), mixed = mixed_now(length(periods())), lp = input$lp_options,
       tr_mode = input$tr_workforce, tr_W = input$tr_W))
     run_server(input, output, snap, inputs = "^(?!dg_|fam_)")
     params <- reactive(snap()$p)
@@ -936,7 +939,7 @@ aggregate_planning_server <- function(id) {
     output$mixed_periods <- renderUI({
       nm <- tryCatch(periods(), error = function(e) req(FALSE))     # problems of the file are shown once, after Run
       keep <- isolate(input$mixed_change)
-      sel <- if (is.null(keep)) c(1, ceiling(length(nm) / 2) + 1) else keep
+      sel <- if (is.null(keep)) mixed_default(length(nm)) else keep
       sel <- sel[sel <= length(nm)]
       checkboxGroupInput(ns("mixed_change"), lab("Mixed plan: the workforce may change at the start of", "Choose the periods in which you would accept hiring or firing."),
                          choices = setNames(seq_along(nm), nm), selected = sel, inline = TRUE)

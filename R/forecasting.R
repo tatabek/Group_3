@@ -56,7 +56,7 @@ fc_symbols <- function(...) unname(fc_sym[c(..., "MAD", "MSE", "MAPE")])
 
 # Picks the column whose name contains "demand"; otherwise the last numeric column
 fc_pick_demand_col <- function(cols) {
-  i <- grep("demand", cols, ignore.case = TRUE)
+  i <- grep("demand", to_lower(cols))
   if (length(i)) cols[i[1]] else cols[length(cols)]
 }
 
@@ -283,7 +283,7 @@ fc_data_server <- function(input, output, session, sample_df, min_obs = 4) {
     if (input$source == "sample") return(sample_df)
     validate(need(input$file, "Choose your file first, or use the sample data."))
     df <- tryCatch({
-      if (grepl("\\.xlsx?$", input$file$name, ignore.case = TRUE)) {
+      if (grepl("\\.xlsx?$", to_lower(input$file$name))) {
         as.data.frame(read_excel(input$file$datapath))
       } else {
         x <- read.csv(input$file$datapath)
@@ -310,10 +310,11 @@ fc_data_server <- function(input, output, session, sample_df, min_obs = 4) {
     content  = function(file) write.csv(sample_df, file, row.names = FALSE)
   )
   reactive({
-    req(input$column)
     v <- raw()
-    req(input$column %in% names(v))
-    d <- as.numeric(v[[input$column]])
+    # until the column field of a new file has arrived, use the column that it will show
+    column <- if (isTRUE(input$column %in% names(v))) input$column
+              else fc_pick_demand_col(names(v)[vapply(v, is.numeric, logical(1))])
+    d <- as.numeric(v[[column]])
     while (length(d) > 0 && is.na(d[length(d)])) d <- d[-length(d)]        # empty rows at the end
     miss <- which(is.na(d))
     # a gap may not simply be skipped: it would shift every later period (and its season)

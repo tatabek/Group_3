@@ -166,6 +166,14 @@ guide <- function(question, when, steps = NULL, symbols = NULL) {
 }
 
 
+# Lower case for comparing column and file names. tolower() and ignore.case follow the language of the
+# server: with Turkish settings "I" becomes a dotless i, so "Interest" would not match "interest".
+to_lower <- function(x) {
+  x <- gsub("\u0130|\u0131", "i", x)
+  chartr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", x)
+}
+
+
 # ############################################################
 # 4. RUN BUTTON
 # ############################################################
@@ -214,11 +222,21 @@ run_server <- function(input, output, res, id = "run", inputs = ".", extra = rea
   guard_server(output, id, res)
   values <- reactive({
     v <- reactiveValuesToList(input)
-    v <- v[grepl(inputs, names(v), perl = TRUE) & !grepl("(^|[_-])(run|reset|add|del)$", names(v))]
+    v <- v[grepl(inputs, names(v), perl = TRUE) & !grepl("(^|[_-])run$", names(v))]
     list(v[order(names(v))], extra())
   })
   last <- reactiveVal(NULL)
   observeEvent(input[[id]], last(values()))
+  # On a slow connection some fields arrive after Run was pressed. They still hold their default values,
+  # which the calculation used, so their arrival is not a change. (An uploaded file is one.)
+  observeEvent(values(), {
+    req(!is.null(last()))
+    seen <- last(); now <- values()
+    late <- grep("file", setdiff(names(now[[1]]), names(seen[[1]])), value = TRUE, invert = TRUE)
+    req(length(late) > 0)
+    v <- c(seen[[1]], now[[1]][late])
+    last(list(v[order(names(v))], seen[[2]]))
+  }, priority = 10)
   output[[paste0(id, "_stale")]] <- renderUI({
     req(!is.null(last()))
     if (identical(last(), values())) return(NULL)

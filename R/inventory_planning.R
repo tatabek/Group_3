@@ -167,10 +167,10 @@ inv_read_table <- function(path, name) {
 }
 
 inv_read_raw <- function(path, name) {
-  if (grepl("\\.xlsx?$", name, ignore.case = TRUE)) {
+  if (grepl("\\.xlsx?$", to_lower(name))) {
     return(list(df = as.data.frame(read_excel(path)), dec = "."))
   }
-  if (!grepl("\\.(csv|txt)$", name, ignore.case = TRUE)) stop("Please upload a .csv, .xls or .xlsx file.")
+  if (!grepl("\\.(csv|txt)$", to_lower(name))) stop("Please upload a .csv, .xls or .xlsx file.")
   first <- readLines(path, n = 1, warn = FALSE)
   count <- function(ch) lengths(regmatches(first, gregexpr(ch, first, fixed = TRUE)))
   sep <- c(",", ";", "\t")[which.max(c(count(","), count(";"), count("\t")))]
@@ -202,8 +202,8 @@ inv_parse_items <- function(tab) {
   cols <- names(df)
   used <- character(0)
   find <- function(pattern, exclude = NULL) {
-    hit <- cols[grepl(pattern, cols, ignore.case = TRUE) & !(cols %in% used)]
-    if (!is.null(exclude)) hit <- hit[!grepl(exclude, hit, ignore.case = TRUE)]
+    hit <- cols[grepl(pattern, to_lower(cols)) & !(cols %in% used)]
+    if (!is.null(exclude)) hit <- hit[!grepl(exclude, to_lower(hit))]
     if (length(hit) == 0) return(NA_character_)
     used <<- c(used, hit[1])
     hit[1]
@@ -243,7 +243,7 @@ inv_parse_items <- function(tab) {
   }
   unit_of <- function(k, default) {
     if (is.na(col[[k]])) return(default)
-    for (u in inv_time_units) if (grepl(u, col[[k]], ignore.case = TRUE)) return(u)
+    for (u in inv_time_units) if (grepl(u, to_lower(col[[k]]))) return(u)
     default
   }
   list(items = out, has = !is.na(unlist(col)), lead_unit = unit_of("lead", "day"),
@@ -990,9 +990,9 @@ inv_sample_discrete <- data.frame(demand = seq(0, 35, 5), prob = c(0.05, 0.10, 0
 inv_parse_discrete <- function(tab) {
   df <- tab$df
   if (ncol(df) < 2) stop("The file needs a demand column and a probability column.")
-  i <- grep("prob|freq|p\\(|^p$|^f$|weeks|count", names(df), ignore.case = TRUE)[1]
+  i <- grep("prob|freq|p\\(|^p$|^f$|weeks|count", to_lower(names(df)))[1]
   if (is.na(i)) i <- 2
-  j <- setdiff(grep("demand|quantity|units|^d$|^q$|^x$", names(df), ignore.case = TRUE), i)[1]
+  j <- setdiff(grep("demand|quantity|units|^d$|^q$|^x$", to_lower(names(df))), i)[1]
   if (is.na(j)) j <- setdiff(seq_along(df), i)[1]
   out <- data.frame(demand = inv_to_num(df[[j]], tab$dec), prob = inv_to_num(df[[i]], tab$dec))
   out <- out[!(is.na(out$demand) & is.na(out$prob)), , drop = FALSE]

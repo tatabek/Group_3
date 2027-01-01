@@ -314,7 +314,7 @@ fl_parse_assign_matrix <- function(raw_mat) {
   for (i in seq_len(nr)) {
     for (j in seq_len(nc)) {
       s <- trimws(as.character(raw_mat[i, j]))
-      cost[i, j] <- if (toupper(s) %in% c("M", "INF", "X", "-")) Inf else suppressWarnings(as.numeric(s))
+      cost[i, j] <- if (to_lower(s) %in% c("m", "inf", "x", "-")) Inf else suppressWarnings(as.numeric(s))
     }
   }
   cost
