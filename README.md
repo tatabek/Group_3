@@ -9,6 +9,12 @@
 | Meltem Derya Çetin | meltemderya |
 | Furkan Kaan Dursun | furkankaandursun |
 
+## How to use the app
+1. **Start page:** choose the question you want to answer. Each link opens the right tool.
+2. **Inputs:** every tool opens with sample data. Change the values or upload your own file. A "?" next to an input explains it.
+3. **Run:** nothing is calculated before the Run button is pressed. If you change an input afterwards, the app tells you that the results are out of date.
+4. **Results:** a plain sentence with the recommendation, key numbers, charts and tables. The guide in each tab explains the method and all symbols (for example h = holding cost).
+
 ## Modules
 - Forecasting
   - Stationary Series: Moving Average, Best N (MA), Weighted MA, Simple Exponential Smoothing, Seasonal Factors (Quick and Dirty)
@@ -16,7 +22,9 @@
   - Seasonal Series: Seasonal Decomposition (MA), Winters' Method
     (decomposition: classical calculation or the textbook steps of Nahmias, Section 2.9)
   - Box–Jenkins: AR, MA, ARMA, ARIMA (time series plot, ACF/PACF, parameter estimates, forecasts)
+  - Starting values of the smoothing methods: a regression line on the first periods (the app shows the line, its equation and the periods used), typed values, or the first demand. "Find the best" always starts from the regression line.
 - Aggregate Planning
+  - Compare plans: total cost, workers and inventory of all plans side by side
   - Heuristic plans: zero-inventory (chase), constant workforce (level), mixed plan
   - Linear programming: overtime, idle time and subcontracting options
   - Transportation method: north-west corner, optimal solution (cheapest cell first)
@@ -37,6 +45,7 @@
   - Single period (Newsvendor): critical ratio, normal or discrete demand, starting inventory
 
 Every result table has a "Show / hide columns" menu (R/table_columns.R).
+The Run buttons, explanations, result cards and colours used by all modules are in R/app_helpers.R.
 
 ## Data
 Forecasting: upload a .csv, .xls or .xlsx file with one demand column (e.g. Period, Demand).
@@ -48,6 +57,7 @@ Facility Layout & Facility Location (under the Facility menu): interactive edita
 
 Inventory Planning: upload a .csv, .xls or .xlsx item list with the columns Item code, Annual demand and Unit cost.
 Optional columns: Order cost, Holding cost or Interest rate (%), Lead time (days), Production rate, Selling price, Salvage value.
+An interest rate of 25% can be written as 25, 25% or 0.25.
 The single-item tabs also accept manual input.
 
 ## Packages
@@ -55,4 +65,4 @@ shiny, readxl, forecast, lpSolve (no additional packages are required for Facili
 Run `rsconnect::writeManifest()` if packages change before deploying.
 
 ## Live app
-(Connect Cloud link)
+https://furkankaandursun-groupppc1.share.connect.posit.cloud/

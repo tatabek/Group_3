@@ -1,7 +1,9 @@
 library(shiny)
 
 ui <- navbarPage("Production Planning",
-                 header = table_columns_ui(),   # "Show / hide columns" menu above every result table
+                 header = tagList(app_theme(),            # colours, cards and explanations (R/app_helpers.R)
+                                  table_columns_ui()),    # "Show / hide columns" menu above every result table
+                 tabPanel("Start", home_ui()),
                  tabPanel("Forecasting", forecasting_ui("forecasting")),
                  tabPanel("Aggregate Planning", aggregate_planning_ui("aggregate_planning")),
                  navbarMenu("Facility",
