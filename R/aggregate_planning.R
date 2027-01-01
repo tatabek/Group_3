@@ -174,6 +174,16 @@ ap_num <- function(x, digits = 2) {
   }, character(1))
 }
 
+# Amount with thousands separators, without decimals
+ap_money <- function(x) format(round(x), big.mark = ",", scientific = FALSE, trim = TRUE)
+
+# "Keep 52 workers in every period." / "Workers per period: 38, 50, ..."
+ap_workers_text <- function(tab) {
+  w <- ap_num(tab$Workers, 1)
+  if (length(unique(w)) == 1) sprintf("Keep %s workers in every period.", w[1])
+  else sprintf("Workers per period: %s.", paste(w, collapse = ", "))
+}
+
 # Plan table for the screen. All columns are shown; the user can hide any of them
 # with the "Show / hide columns" menu (R/table_columns.R).
 ap_display <- function(tab) {
@@ -213,12 +223,14 @@ ap_plot_cumulative <- function(tab, title) {
 # ---------- Result area shared by every method ----------
 # One block = notes, plan table, cumulative plot and cost table
 # (and the same for the whole-worker plan when the workforce is fractional).
-ap_result_ui <- function(ns, id) {
-  tagList(
+ap_result_ui <- function(ns, id, before = NULL) {
+  guard_ui(ns, id,
     uiOutput(ns(paste0(id, "_note"))),
+    before,
     h4(class = "ap-h", "Plan"),
     div(class = "ap-tbl", tableOutput(ns(paste0(id, "_plan")))),
     h4(class = "ap-h", "Cumulative production vs. cumulative net demand"),
+    p("The production line must never be below the demand line. The gap between them is the inventory."),
     plotOutput(ns(paste0(id, "_plot")), height = "320px"),
     h4(class = "ap-h", "Cost of each item"),
     div(class = "ap-tbl", tableOutput(ns(paste0(id, "_cost")))),
@@ -228,21 +240,19 @@ ap_result_ui <- function(ns, id) {
 
 # res: reactive returning list(orig = plan, rounded = plan or NULL, note = text or NULL)
 ap_result_server <- function(output, ns, id, res) {
+  guard_server(output, id, res)
   output[[paste0(id, "_note")]] <- renderUI({
     r <- res()
-    msgs <- list()
-    if (!is.null(r$note)) msgs <- c(msgs, list(div(class = "ap-warn", r$note)))
-    if (is.null(r$rounded)) {
-      msgs <- c(msgs, list(div(class = "ap-note",
-                               "All numbers of workers are whole, so no rounding is needed.")))
-    } else {
-      extra <- r$rounded$cost[["Total"]] - r$orig$cost[["Total"]]
-      msgs <- c(msgs, list(div(class = "ap-note", sprintf(
-        "The workforce is fractional. Rounding it up to whole workers changes the total cost from %s to %s (%s%s).",
-        ap_num(r$orig$cost[["Total"]]), ap_num(r$rounded$cost[["Total"]]),
-        ifelse(extra >= 0, "+", ""), ap_num(extra)))))
-    }
-    tagList(msgs)
+    best <- if (is.null(r$rounded)) r$orig else r$rounded
+    w <- best$tab$Workers
+    extra <- if (!is.null(r$rounded)) r$rounded$cost[["Total"]] - r$orig$cost[["Total"]]
+    tagList(
+      answer(sprintf("Total cost of this plan: %s. %s", ap_money(best$cost[["Total"]]), ap_workers_text(best$tab)),
+             if (is.null(extra) && !ap_is_whole(w)) "This plan uses fractions of workers, for example part-time work."
+             else if (is.null(extra)) "All numbers of workers are whole, so no rounding is needed."
+             else if (ap_is_whole(w)) sprintf("Calculated with fractions the cost is %s. Rounding up to whole workers changes it by %s%s.",
+                          ap_money(r$orig$cost[["Total"]]), ifelse(extra >= 0, "+", "\u2013"), ap_money(abs(extra)))),
+      if (!is.null(r$note)) div(class = "ap-warn", r$note))
   })
   output[[paste0(id, "_plan")]] <- renderTable(ap_display(res()$orig$tab))
   output[[paste0(id, "_plot")]] <- renderPlot(ap_plot_cumulative(res()$orig$tab, "Original plan"))
@@ -320,14 +330,13 @@ ap_heuristic_result <- function(p, names, change) {
 ap_heuristic_ui <- function(ns) {
   tabsetPanel(
     tabPanel("Zero-inventory (chase)",
-             div(class = "ap-note", "The workforce is changed in every period so that production equals net demand and no inventory is carried (except the required ending inventory)."),
+             div(class = "ap-note", strong("Follow the demand: "), "the workforce changes in every period, so production equals net demand and nothing is stored (except the required ending inventory). Good when storing is expensive and hiring is cheap."),
              ap_result_ui(ns, "chase")),
     tabPanel("Constant workforce (level)",
-             div(class = "ap-note", "One constant workforce for the whole horizon: the smallest workforce that never runs short of cumulative net demand. Workers are hired or fired only once, in the first period."),
+             div(class = "ap-note", strong("Keep the team constant: "), "the smallest workforce that never runs short is used in every period. Workers are hired or fired only once, in the first period. Good when hiring and firing are expensive."),
              ap_result_ui(ns, "level")),
     tabPanel("Mixed plan",
-             div(class = "ap-note", "Choose the periods in which the workforce is allowed to change. Between two chosen periods the workforce stays constant. Period 1 always counts as a change from the starting workforce."),
-             uiOutput(ns("mixed_periods")),
+             div(class = "ap-note", strong("Something in between: "), "the workforce may change only in the periods you choose on the left. Between them it stays constant. Period 1 always counts as a change from the starting workforce."),
              ap_result_ui(ns, "mixed"))
   )
 }
@@ -414,12 +423,19 @@ ap_lp_solve <- function(p, names, use_ot = TRUE, use_idle = TRUE, use_sub = TRUE
 
 ap_lp_ui <- function(ns) {
   tagList(
-    div(class = "ap-note", "Linear programming model: minimise hiring + firing + holding + regular time + overtime + subcontracting cost. Workers are not forced to be whole numbers in the LP; if the optimal workforce is fractional it is rounded up and the production plan is re-optimised with those whole workers."),
-    checkboxGroupInput(ns("lp_options"), "Options included in the model",
-                       choices = c("Overtime" = "ot", "Idle time" = "idle", "Subcontracting" = "sub"),
-                       selected = c("ot", "idle", "sub"), inline = TRUE),
+    div(class = "ap-note", strong("Cheapest plan: "), "a mathematical model chooses workers, overtime, idle time, subcontracting and inventory with the smallest total cost. If the best workforce is not a whole number, it is rounded up and the rest of the plan is optimised again."),
     ap_result_ui(ns, "lp")
   )
+}
+
+# All plans side by side
+ap_compare_ui <- function(ns) {
+  guard_ui(ns, "compare",
+    uiOutput(ns("compare_answer")),
+    plotOutput(ns("compare_plot"), height = "300px"),
+    h4(class = "ap-h", "All plans side by side (whole workers)"),
+    div(class = "ap-tbl", tableOutput(ns("compare_table"))),
+    p("Open the other tabs to see the details of each plan."))
 }
 
 
@@ -450,8 +466,10 @@ ap_tr_setup <- function(p, W) {
     rem <- rem - use
     init_carry <- init_carry + rem
   }
-  has_end <- p$In > 0
-  dem_real <- if (has_end) c(dem, p$In) else dem
+  # Remaining initial stock already contributes to the minimum final stock.
+  net_end <- max(0, p$In - rem)
+  has_end <- net_end > 0
+  dem_real <- if (has_end) c(dem, net_end) else dem
   n_dem <- length(dem_real)
 
   capS <- if (is.finite(p$subcap)) rep(p$subcap, n) else rep(max(sum(dem_real), 1), n)
@@ -459,7 +477,7 @@ ap_tr_setup <- function(p, W) {
   type <- rep(1:3, n)
   src <- rep(1:n, each = 3)
   base <- c(p$cR, p$cO, p$cS)[type]
-  big <- 1e6
+  big <- (1 + max(base) + n * p$cI) * (3 * n + n_dem + 1)
 
   cost <- matrix(big, nrow = 3 * n, ncol = n_dem + 1)
   allowed <- matrix(FALSE, nrow = 3 * n, ncol = n_dem)
@@ -550,7 +568,7 @@ ap_tr_optimal <- function(s) {
 ap_tr_best <- function(s) {
   xc <- ap_tr_cheapest(s)
   xo <- ap_tr_optimal(s)
-  if (is.null(xo)) return(xc)
+  if (is.null(xo)) return(NULL)  # do not label an unverified heuristic as optimal
   if (is.null(xc) || ap_tr_cost(s, xc) > ap_tr_cost(s, xo) + 1e-6) return(xo)
   xc
 }
@@ -571,7 +589,7 @@ ap_tr_plan <- function(p, names, W, x, s) {
 }
 
 ap_tr_colnames <- function(s, names) {
-  if (s$has_end) c(names, "Ending inv.", "Unused") else c(names, "Unused")
+  if (s$has_end) c(names, "Net ending inv.", "Unused") else c(names, "Unused")
 }
 
 # Tableau for the screen: flows, with capacities in the first column
@@ -612,31 +630,23 @@ ap_tr_run <- function(p, names, W, method) {
 }
 
 ap_tr_result_ui <- function(ns, id) {
-  tagList(
+  ap_result_ui(ns, id, before = tagList(
     uiOutput(ns(paste0(id, "_tr_note"))),
     h4(class = "ap-h", "Transportation tableau (units shipped)"),
+    p("Rows: where the units are produced. Columns: the period in which they are used."),
     div(class = "ap-tbl", tableOutput(ns(paste0(id, "_tableau")))),
     tags$details(tags$summary("Show the unit cost matrix"),
-                 div(class = "ap-tbl", tableOutput(ns(paste0(id, "_costmat"))))),
-    ap_result_ui(ns, id)
-  )
+                 div(class = "ap-tbl", tableOutput(ns(paste0(id, "_costmat")))))))
 }
 
 ap_transport_ui <- function(ns) {
   tagList(
-    div(class = "ap-note", "Sources are the regular time, overtime and subcontracting capacity of every period. A unit made in period s and sold in period t costs the production cost of its source plus the holding cost for t - s periods. Backorders are not allowed (forbidden cells are shown with a dash). The workforce is fixed, so hiring and firing only occurs in the first period when the workforce differs from the starting workforce. Set the overtime or subcontracting limit to 0 on the left to remove that source. With the level-plan workforce regular time alone is enough, so overtime and subcontracting stay unused; enter a smaller workforce to see them used."),
-    radioButtons(ns("tr_workforce"), "Workforce used in the transportation model",
-                 choices = c("I will enter a constant workforce" = "manual",
-                             "Level-plan workforce (smallest constant workforce)" = "level"), inline = TRUE),
-    conditionalPanel(
-      condition = "input.tr_workforce == 'manual'", ns = ns,
-      numericInput(ns("tr_W"), "Workers in every period", value = 45, min = 0, step = 1)
-    ),
+    div(class = "ap-note", strong("Fixed workforce: "), "with the workforce chosen on the left, where should each unit be produced? A unit made earlier than needed also pays the holding cost of the periods in between. Late deliveries are not allowed (cells with a dash). To leave out overtime or subcontracting, set its limit to 0."),
     tabsetPanel(
-      tabPanel("North-west corner (starting solution)",
-               ap_tr_result_ui(ns, "nwc")),
       tabPanel("Optimal solution (cheapest cell first)",
-               ap_tr_result_ui(ns, "optimal"))
+               ap_tr_result_ui(ns, "optimal")),
+      tabPanel("North-west corner (starting solution)",
+               ap_tr_result_ui(ns, "nwc"))
     )
   )
 }
@@ -672,12 +682,12 @@ ap_disagg <- function(prod, dem, names, fam, mode = "sqrt") {
     summary <- data.frame(
       Family = fam$name,
       `Demand share (%)` = share * 100,
-      `Demand per period (lambda)` = lambda,
-      `Setup cost S` = fam$setup,
-      `Holding cost h` = fam$hold,
-      `sqrt(S * lambda)` = sr_w,
+      `Demand per period` = lambda,
+      `Setup cost per run (S)` = fam$setup,
+      `Holding cost (h)` = fam$hold,
+      `Square root of S x demand` = sr_w,
       `Square-root share (%)` = sr_share * 100,
-      `Avg. lot size Q` = avg_Q,
+      `Average lot size (Q)` = avg_Q,
       `Runs per period` = runs_per,
       `Setup cost / period` = setup_c,
       `Holding cost / period` = hold_c,
@@ -694,10 +704,10 @@ ap_disagg <- function(prod, dem, names, fam, mode = "sqrt") {
     summary <- data.frame(
       Family = fam$name,
       `Demand share (%)` = share * 100,
-      `Setup cost S` = fam$setup,
-      `Holding cost h` = fam$hold,
-      `Demand per period (lambda)` = lambda,
-      `Run size Q = sqrt(2 S lambda / h)` = Q,
+      `Setup cost per run (S)` = fam$setup,
+      `Holding cost (h)` = fam$hold,
+      `Demand per period` = lambda,
+      `Economic lot size (Q)` = Q,
       `Runs per period` = lambda / Q,
       `Setup cost / period` = fam$setup * lambda / Q,
       `Holding cost / period` = fam$hold * Q / 2,
@@ -710,28 +720,32 @@ ap_disagg <- function(prod, dem, names, fam, mode = "sqrt") {
 
 ap_disagg_ui <- function(ns) {
   tagList(
-    div(class = "ap-note", "Splits the aggregate production plan among product families. By default uses the Nahmias square-root rule, allocating each period's aggregate production in proportion to sqrt(S_i * lambda_i) so family allocations sum exactly to the aggregate plan while minimising total setup cost."),
+    div(class = "ap-note", strong("From one total to product families: "), "splits the production of the chosen plan among your product families. The square-root rule gives families with a high demand or an expensive setup larger lots, so the total setup cost is as small as possible."),
     fluidRow(
-      column(4, selectInput(ns("dg_plan"), "Aggregate plan to split",
+      column(4, selectInput(ns("dg_plan"), lab("Plan to split", "The aggregate plan whose production is divided among the families."),
                             choices = c("Zero-inventory (chase)" = "chase",
                                         "Constant workforce (level)" = "level",
                                         "Mixed plan" = "mixed",
                                         "Linear programming" = "lp",
                                         "Transportation (optimal)" = "optimal"))),
-      column(4, radioButtons(ns("dg_mode"), "Disaggregation rule",
-                             choices = c("Square-root rule: Q_i proportional to sqrt(S_i * lambda_i)" = "sqrt",
-                                         "Demand share + unconstrained EOQ" = "eoq"))),
-      column(4, checkboxInput(ns("dg_rounded"), "Use the whole-worker (rounded up) plan when it exists", value = FALSE),
+      column(4, radioButtons(ns("dg_mode"), lab("Rule", "Square-root rule: share proportional to the square root of setup cost x demand. Demand share: every family gets its share of the demand and its own economic lot size (EOQ)."),
+                             choices = c("Square-root rule" = "sqrt",
+                                         "Demand share and economic lot size" = "eoq"))),
+      column(4, checkboxInput(ns("dg_rounded"), "Use the plan with whole workers", value = TRUE),
              numericInput(ns("dg_n"), "Number of product families", value = 3, min = 1, max = 8, step = 1))
     ),
     uiOutput(ns("dg_families")),
-    h4(class = "ap-h", "Aggregate production split among the families (units)"),
-    div(class = "ap-tbl", tableOutput(ns("dg_alloc"))),
-    plotOutput(ns("dg_plot"), height = "320px"),
-    h4(class = "ap-h", "Square-root rule summary by family"),
-    div(class = "ap-tbl", tableOutput(ns("dg_summary"))),
-    h4(class = "ap-h", textOutput(ns("dg_sec_title"))),
-    div(class = "ap-tbl", tableOutput(ns("dg_runs")))
+    div(style = "max-width:260px;margin-bottom:14px;", actionButton(ns("dg_run"), "\u25b6 Split the plan", class = "btn-run", width = "100%")),
+    conditionalPanel(sprintf("input['%s'] > 0", ns("dg_run")),
+      uiOutput(ns("dg_run_stale")),
+      guard_ui(ns, "dg_run",
+        h4(class = "ap-h", "Production of each family (units)"),
+        div(class = "ap-tbl", tableOutput(ns("dg_alloc"))),
+        plotOutput(ns("dg_plot"), height = "320px"),
+        h4(class = "ap-h", "Lot sizes and costs by family"),
+        div(class = "ap-tbl", tableOutput(ns("dg_summary"))),
+        h4(class = "ap-h", textOutput(ns("dg_sec_title"))),
+        div(class = "ap-tbl", tableOutput(ns("dg_runs")))))
   )
 }
 
@@ -753,12 +767,12 @@ aggregate_planning_ui <- function(id) {
   tagList(
     ap_css,
     ap_banner("Aggregate Planning",
-              "Heuristic plans, linear programming, the transportation method and disaggregation. The data and costs on the left are shared by all methods."),
+              "How many workers do we need in every period, and how much should we produce, store or buy from outside?"),
     sidebarLayout(
       sidebarPanel(
         width = 4,
-        h4("1. Data"),
-        radioButtons(ns("source"), NULL,
+        step_h(1, "Demand"),
+        radioButtons(ns("source"), lab("Demand forecast", "One row per period with the demand and the number of working days."),
                      choices = c("Use the sample data" = "sample",
                                  "Upload my own file (.csv / .xlsx)" = "upload")),
         conditionalPanel(
@@ -766,52 +780,77 @@ aggregate_planning_ui <- function(id) {
           fileInput(ns("file"), NULL, accept = c(".csv", ".xlsx", ".xls")),
           helpText("Columns: period name, demand forecast, working days.")
         ),
-        div(style = "margin-bottom:10px;", downloadLink(ns("sample_csv"), "Download the sample CSV")),
-        textAreaInput(ns("period_names"), "Period names (one per line, you can edit them)",
+        div(style = "margin-bottom:10px;", downloadLink(ns("sample_csv"), "Download the sample file to see the format")),
+        textAreaInput(ns("period_names"), lab("Period names", "One name per line. They are filled in from the data and only used in tables and charts."),
                       rows = 6, resize = "vertical"),
 
-        h4("2. Productivity K"),
-        radioButtons(ns("k_mode"), NULL,
-                     choices = c("Enter K (units per worker per day)" = "direct",
-                                 "Compute K from past data" = "past")),
+        step_h(2, "Productivity"),
+        radioButtons(ns("k_mode"), lab("Output of one worker per day (K)", "How many units one worker makes in one working day."),
+                     choices = c("I know it" = "direct",
+                                 "Calculate it from past production" = "past")),
         conditionalPanel(
           condition = "input.k_mode == 'direct'", ns = ns,
-          numericInput(ns("K"), "K (units per worker per day)", value = 4, min = 0.0001, step = 0.1)
+          numericInput(ns("K"), "Units per worker per day (K)", value = 4, min = 0.0001, step = 0.1)
         ),
         conditionalPanel(
           condition = "input.k_mode == 'past'", ns = ns,
-          numericInput(ns("past_units"), "Units produced", value = 8400, min = 0),
-          numericInput(ns("past_workers"), "Number of workers", value = 35, min = 0),
-          numericInput(ns("past_days"), "Working days", value = 60, min = 0),
+          numericInput(ns("past_units"), lab("Units produced", "Total output of a past period you know."), value = 8400, min = 0),
+          numericInput(ns("past_workers"), lab("Workers at that time", "Number of workers who made these units."), value = 35, min = 0),
+          numericInput(ns("past_days"), lab("Working days at that time", "Number of days it took."), value = 60, min = 0),
           uiOutput(ns("k_computed"))
         ),
 
-        h4("3. Costs"),
-        numericInput(ns("cH"), "Hiring cost (per worker)", value = 400, min = 0),
-        numericInput(ns("cF"), "Firing cost (per worker)", value = 600, min = 0),
-        numericInput(ns("cI"), "Holding cost (per unit per period)", value = 3, min = 0),
-        numericInput(ns("cR"), "Regular-time cost (per unit of regular capacity)", value = 12, min = 0),
-        numericInput(ns("cO"), "Overtime cost (per unit)", value = 18, min = 0),
-        numericInput(ns("cS"), "Subcontracting cost (per unit)", value = 22, min = 0),
+        step_h(3, "Costs"),
+        numericInput(ns("cH"), lab("Hiring one worker", "Advertising, interviews and training of one new worker."), value = 400, min = 0),
+        numericInput(ns("cF"), lab("Firing one worker", "Severance pay and other costs when one worker leaves."), value = 600, min = 0),
+        numericInput(ns("cI"), lab("Holding cost: storing one unit for one period", "Storage, insurance and tied-up money for one unit kept until the next period."), value = 3, min = 0),
+        numericInput(ns("cR"), lab("Regular time, per unit", "Labour cost of one unit made in normal working hours. It is paid for the whole regular capacity, also when workers are idle."), value = 12, min = 0),
+        numericInput(ns("cO"), lab("Overtime, per unit", "Labour cost of one unit made in overtime."), value = 18, min = 0),
+        numericInput(ns("cS"), lab("Subcontracting, per unit", "Price of one unit made by another company."), value = 22, min = 0),
 
-        h4("4. Plant data"),
-        numericInput(ns("W0"), "Starting workforce", value = 40, min = 0, step = 1),
-        numericInput(ns("I0"), "Starting inventory", value = 200, min = 0),
-        numericInput(ns("In"), "Ending inventory (required)", value = 300, min = 0),
+        step_h(4, "Current situation"),
+        numericInput(ns("W0"), lab("Workers today", "Size of the workforce before the first period."), value = 40, min = 0, step = 1),
+        numericInput(ns("I0"), lab("Units in stock today", "Starting inventory. It reduces what must be produced for the first period."), value = 200, min = 0),
+        numericInput(ns("In"), lab("Units needed in stock at the end", "Ending inventory. It is added to the demand of the last period."), value = 300, min = 0),
 
-        h4("5. Capacity limits (LP and transportation)"),
-        numericInput(ns("ot_pct"), "Overtime limit (% of regular capacity)", value = 20, min = 0),
-        numericInput(ns("sub_cap"), "Subcontracting limit (units per period, empty = unlimited)", value = 1000, min = 0)
+        step_h(5, "Options of the methods"),
+        uiOutput(ns("mixed_periods")),
+        checkboxGroupInput(ns("lp_options"), lab("Linear programming may use", "Remove a tick to forbid this option in the cheapest plan."),
+                           choices = c("Overtime" = "ot", "Idle time" = "idle", "Subcontracting" = "sub"),
+                           selected = c("ot", "idle", "sub")),
+        numericInput(ns("ot_pct"), lab("Overtime limit (% of regular capacity)", "20 means: at most 20% more units than in regular time. Used in linear programming and transportation."), value = 20, min = 0),
+        numericInput(ns("sub_cap"), lab("Subcontracting limit (units per period)", "Leave it empty if there is no limit. Used in linear programming and transportation."), value = 1000, min = 0),
+        radioButtons(ns("tr_workforce"), lab("Workforce in the transportation method", "This method needs a constant workforce. With the smallest workforce that covers all demand, overtime and subcontracting are normally not needed."),
+                     choices = c("I will enter it" = "manual",
+                                 "Smallest constant workforce (level plan)" = "level")),
+        conditionalPanel(
+          condition = "input.tr_workforce == 'manual'", ns = ns,
+          numericInput(ns("tr_W"), "Workers in every period", value = 45, min = 0, step = 1)
+        ),
+        run_ui(ns, "Run all plans")
       ),
       mainPanel(
         width = 8,
-        uiOutput(ns("data_check")),
-        tabsetPanel(
-          tabPanel("Heuristic plans", ap_heuristic_ui(ns)),
-          tabPanel("Linear programming", ap_lp_ui(ns)),
-          tabPanel("Transportation method", ap_transport_ui(ns)),
-          tabPanel("Disaggregation", ap_disagg_ui(ns))
-        )
+        result_panel(
+          ns, guide("How many workers do we need, and what does each plan cost?",
+                    "Calculates five production plans for the same demand and compares their costs, so you can choose between changing the workforce, building stock, overtime and subcontracting.",
+                    list("Use the sample data or upload demand and working days per period.", "Enter the output per worker, the costs and today's situation.",
+                         "Press Run all plans and start with the tab Compare plans."),
+                    list(c("K", "Productivity", "units one worker makes in one day"),
+                         c("W", "Workforce", "number of workers in a period"),
+                         c("I", "Inventory", "units left in stock at the end of a period"),
+                         c("ND", "Net demand", "demand minus the starting stock (first period), plus the required ending stock (last period)"),
+                         c("RT", "Regular time", "production in normal working hours"),
+                         c("OT", "Overtime", "production in extra hours"),
+                         c("Sub", "Subcontracting", "units bought from another company"),
+                         c("LP", "Linear programming", "a mathematical model that finds the cheapest plan"))),
+          tabsetPanel(
+            tabPanel("Compare plans", br(), ap_compare_ui(ns)),
+            tabPanel("Heuristic plans", br(), ap_heuristic_ui(ns)),
+            tabPanel("Linear programming", br(), ap_lp_ui(ns)),
+            tabPanel("Transportation method", br(), ap_transport_ui(ns)),
+            tabPanel("Disaggregation", br(), ap_disagg_ui(ns))
+          ))
       )
     )
   )
@@ -824,7 +863,7 @@ aggregate_planning_server <- function(id) {
     # ---------- Data ----------
     raw <- reactive({
       if (input$source == "sample") return(ap_sample)
-      req(input$file)
+      validate(need(input$file, "Choose your file first, or use the sample data."))
       ap_read_file(input$file$datapath, input$file$name)
     })
 
@@ -848,17 +887,10 @@ aggregate_planning_server <- function(id) {
       make.unique(out)
     })
 
-    output$data_check <- renderUI({
-      d <- raw()
-      if (nrow(d) < 2) return(div(class = "ap-warn", "At least two periods are required."))
-      NULL
-    })
-
     # ---------- Productivity ----------
     K_value <- reactive({
       if (input$k_mode == "direct") {
-        req(input$K)
-        validate(need(input$K > 0, "K (units per worker per day) must be greater than zero."))
+        validate(need(!is.na(input$K) && input$K > 0, "K (units per worker per day) must be greater than zero."))
         input$K
       } else {
         req(input$past_units, input$past_workers, input$past_days)
@@ -874,7 +906,7 @@ aggregate_planning_server <- function(id) {
     })
 
     # ---------- Parameters used by every method ----------
-    params <- reactive({
+    params_now <- reactive({
       d <- raw()
       validate(need(nrow(d) >= 2, "At least two periods are required."),
                need(all(d$`Working days` > 0), "Working days must be positive in every period."),
@@ -884,6 +916,7 @@ aggregate_planning_server <- function(id) {
                       "Please fill in all cost and plant data fields with non-negative numbers."))
       }
       sub_cap <- if (is.null(input$sub_cap) || is.na(input$sub_cap)) Inf else input$sub_cap
+      validate(need(sub_cap >= 0, "Subcontracting capacity cannot be negative."))
       list(D = d$Demand, days = d$`Working days`, K = K_value(),
            W0 = input$W0, I0 = input$I0, In = input$In,
            cH = input$cH, cF = input$cF, cI = input$cI,
@@ -891,30 +924,40 @@ aggregate_planning_server <- function(id) {
            otfrac = input$ot_pct / 100, subcap = sub_cap)
     })
 
+    # ---------- Run button: every method uses the inputs of the last Run ----------
+    snap <- eventReactive(input$run, list(
+      p = params_now(), nm = periods(), mixed = as.integer(input$mixed_change), lp = input$lp_options,
+      tr_mode = input$tr_workforce, tr_W = input$tr_W))
+    run_server(input, output, snap, inputs = "^(?!dg_|fam_)")
+    params <- reactive(snap()$p)
+    nm_run <- reactive(snap()$nm)
+
     # ---------- Heuristic plans ----------
     output$mixed_periods <- renderUI({
-      nm <- periods()
+      nm <- tryCatch(periods(), error = function(e) req(FALSE))     # problems of the file are shown once, after Run
       keep <- isolate(input$mixed_change)
       sel <- if (is.null(keep)) c(1, ceiling(length(nm) / 2) + 1) else keep
       sel <- sel[sel <= length(nm)]
-      checkboxGroupInput(ns("mixed_change"), "The workforce changes at the start of:",
+      checkboxGroupInput(ns("mixed_change"), lab("Mixed plan: the workforce may change at the start of", "Choose the periods in which you would accept hiring or firing."),
                          choices = setNames(seq_along(nm), nm), selected = sel, inline = TRUE)
     })
 
+    outputOptions(output, "mixed_periods", suspendWhenHidden = FALSE)
+
     chase_res <- reactive({
       p <- params()
-      ap_heuristic_result(p, periods(), rep(TRUE, length(p$D)))
+      ap_heuristic_result(p, nm_run(), rep(TRUE, length(p$D)))
     })
     level_res <- reactive({
       p <- params()
-      ap_heuristic_result(p, periods(), c(TRUE, rep(FALSE, length(p$D) - 1)))
+      ap_heuristic_result(p, nm_run(), c(TRUE, rep(FALSE, length(p$D) - 1)))
     })
     mixed_res <- reactive({
       p <- params()
       n <- length(p$D)
-      sel <- as.integer(input$mixed_change)
+      sel <- snap()$mixed
       ch <- seq_len(n) %in% sel
-      ap_heuristic_result(p, periods(), ch)
+      ap_heuristic_result(p, nm_run(), ch)
     })
 
     ap_result_server(output, ns, "chase", chase_res)
@@ -924,8 +967,8 @@ aggregate_planning_server <- function(id) {
     # ---------- Linear programming ----------
     lp_res <- reactive({
       p <- params()
-      nm <- periods()
-      opt <- input$lp_options
+      nm <- nm_run()
+      opt <- snap()$lp
       use <- function(x) x %in% opt
       plan <- ap_lp_solve(p, nm, use("ot"), use("idle"), use("sub"))
       validate(need(!is.null(plan), "The LP has no feasible solution with these options. Allow overtime or subcontracting, or change the limits."))
@@ -944,19 +987,19 @@ aggregate_planning_server <- function(id) {
     tr_workforce <- reactive({
       p <- params()
       n <- length(p$D)
-      if (input$tr_workforce == "level") {
-        rep(ap_segment_plan(p, periods(), c(TRUE, rep(FALSE, n - 1)))$tab$Workers[1], n)
+      if (snap()$tr_mode == "level") {
+        rep(ap_segment_plan(p, nm_run(), c(TRUE, rep(FALSE, n - 1)))$tab$Workers[1], n)
       } else {
-        req(input$tr_W)
-        validate(need(input$tr_W >= 0, "The workforce cannot be negative."))
-        rep(input$tr_W, n)
+        W <- snap()$tr_W
+        validate(need(!is.na(W) && W >= 0, "Please enter the workforce of the transportation method (0 or more)."))
+        rep(W, n)
       }
     })
 
     tr_method <- function(method, label) {
       reactive({
         p <- params()
-        nm <- periods()
+        nm <- nm_run()
         W <- tr_workforce()
         run <- ap_tr_run(p, nm, W, method)
         validate(need(!is.null(run), paste0(
@@ -984,7 +1027,7 @@ aggregate_planning_server <- function(id) {
                   ap_num(r$run$s$init_hold))
         } else ""
         if (method == "optimal") {
-          nwc <- ap_tr_run(params(), periods(), tr_workforce(), "nwc")
+          nwc <- ap_tr_run(params(), nm_run(), tr_workforce(), "nwc")
           chp <- ap_tr_cheapest(ap_tr_setup(params(), tr_workforce()))
           lines <- list(sprintf("Tableau cost of the optimal solution (production, holding incl. ending inventory, and unused regular time): %s.",
                                 ap_num(r$run$tableau_cost)))
@@ -1001,14 +1044,51 @@ aggregate_planning_server <- function(id) {
                                                 ap_num(r$run$tableau_cost)), extra_init))
         }
       })
-      output[[paste0(id, "_tableau")]] <- renderTable(ap_tr_tableau(res()$run$s, res()$run$x, periods()))
-      output[[paste0(id, "_costmat")]] <- renderTable(ap_tr_cost_matrix(res()$run$s, periods()))
+      output[[paste0(id, "_tableau")]] <- renderTable(ap_tr_tableau(res()$run$s, res()$run$x, nm_run()))
+      output[[paste0(id, "_costmat")]] <- renderTable(ap_tr_cost_matrix(res()$run$s, nm_run()))
       res
     }
     nwc_res <- tr_server("nwc", "nwc", "north-west corner")
     optimal_res <- tr_server("optimal", "optimal", "optimal")
 
-    # ---------- Disaggregation ----------
+    # ---------- Comparison of all plans ----------
+    compare <- reactive({
+      all <- list(`Zero-inventory (chase)` = chase_res, `Constant workforce (level)` = level_res, `Mixed plan` = mixed_res,
+                  `Linear programming` = lp_res, `Transportation (optimal)` = optimal_res)
+      rows <- lapply(names(all), function(k) {
+        r <- tryCatch(all[[k]](), error = function(e) NULL)
+        if (is.null(r)) return(data.frame(Plan = k, Cost = NA_real_, Workers = "", Changes = NA_real_, Stock = NA_real_))
+        b <- if (is.null(r$rounded)) r$orig else r$rounded
+        w <- range(b$tab$Workers)
+        data.frame(Plan = k, Cost = b$cost[["Total"]], Changes = sum(b$tab$Hired + b$tab$Fired), Stock = max(b$tab$Inventory),
+                   Workers = if (w[1] == w[2]) ap_num(w[1]) else paste(ap_num(w[1]), "to", ap_num(w[2])))
+      })
+      tab <- do.call(rbind, rows)
+      validate(need(any(!is.na(tab$Cost)), "No plan could be calculated with these inputs."))
+      tab
+    })
+    guard_server(output, "compare", compare)
+    output$compare_answer <- renderUI({
+      tab <- compare(); b <- which.min(tab$Cost); w <- which.max(tab$Cost)
+      answer(sprintf("The cheapest plan is %s with a total cost of %s.", tab$Plan[b], ap_money(tab$Cost[b])),
+             paste0(sprintf("It saves %s compared with the most expensive plan (%s).", ap_money(tab$Cost[w] - tab$Cost[b]), tab$Plan[w]),
+                    if (anyNA(tab$Cost)) paste0(" Not possible with these inputs: ", paste(tab$Plan[is.na(tab$Cost)], collapse = ", "), ".") else ""))
+    })
+    output$compare_plot <- renderPlot({
+      tab <- compare(); tab <- tab[!is.na(tab$Cost), ]; tab <- tab[order(-tab$Cost), ]
+      op <- par(mar = c(4, 14, 3, 6)); on.exit(par(op))
+      bp <- barplot(tab$Cost, names.arg = tab$Plan, horiz = TRUE, las = 1, border = NA, xaxt = "n", xlim = c(0, max(tab$Cost) * 1.05),
+                    col = ifelse(tab$Cost == min(tab$Cost), "#0f766e", "#b7dcd6"), main = "Total cost of each plan")
+      text(tab$Cost, bp, ap_money(tab$Cost), pos = 4, xpd = NA, font = 2, col = "#134e4a")
+    })
+    output$compare_table <- renderTable({
+      tab <- compare()
+      data.frame(Plan = tab$Plan, `Total cost` = ifelse(is.na(tab$Cost), "not possible", ap_money(tab$Cost)), Workers = tab$Workers,
+                 `Hired + fired` = ap_num(tab$Changes), `Largest inventory` = ap_num(tab$Stock),
+                 ` ` = ifelse(!is.na(tab$Cost) & tab$Cost == min(tab$Cost, na.rm = TRUE), "<-- cheapest", ""), check.names = FALSE)
+    })
+
+    # ---------- Disaggregation (own Run button) ----------
     output$dg_families <- renderUI({
       nf <- input$dg_n
       req(nf)
@@ -1021,11 +1101,11 @@ aggregate_planning_server <- function(id) {
         fluidRow(
           column(3, textInput(ns(paste0("fam_name", i)), if (i == 1) "Family name" else NULL,
                               value = keep("name", ap_fam_defaults$name[i]))),
-          column(3, numericInput(ns(paste0("fam_share", i)), if (i == 1) "Demand share (%)" else NULL,
+          column(3, numericInput(ns(paste0("fam_share", i)), if (i == 1) lab("Demand share (%)", "Share of the total demand. If the shares do not add up to 100 they are rescaled.") else NULL,
                                  value = keep("share", ap_fam_defaults$share[i]), min = 0)),
-          column(3, numericInput(ns(paste0("fam_setup", i)), if (i == 1) "Setup cost per run" else NULL,
+          column(3, numericInput(ns(paste0("fam_setup", i)), if (i == 1) lab("Setup cost per run (S)", "Cost of preparing the line for this family once.") else NULL,
                                  value = keep("setup", ap_fam_defaults$setup[i]), min = 0)),
-          column(3, numericInput(ns(paste0("fam_hold", i)), if (i == 1) "Holding cost (unit / period)" else NULL,
+          column(3, numericInput(ns(paste0("fam_hold", i)), if (i == 1) lab("Holding cost (h)", "Cost of storing one unit of this family for one period.") else NULL,
                                  value = keep("hold", ap_fam_defaults$hold[i]), min = 0))
         )
       })
@@ -1056,16 +1136,17 @@ aggregate_planning_server <- function(id) {
       if (isTRUE(input$dg_rounded) && !is.null(r$rounded)) r$rounded else r$orig
     })
 
-    dg <- reactive({
+    outputOptions(output, "dg_families", suspendWhenHidden = FALSE)
+
+    dg <- eventReactive(input$dg_run, {
       plan <- dg_source()
-      p <- params()
-      mode <- if (is.null(input$dg_mode)) "sqrt" else input$dg_mode
-      ap_disagg(plan$tab[["Total production"]], p$D, periods(), families(), mode = mode)
+      c(ap_disagg(plan$tab[["Total production"]], params()$D, nm_run(), families(), mode = input$dg_mode), list(nm = nm_run()))
     })
+    run_server(input, output, dg, id = "dg_run", inputs = "^(dg_|fam_)", extra = reactive(input$run))
 
     output$dg_alloc <- renderTable({
       d <- dg()
-      out <- data.frame(Period = periods(), `Aggregate production` = ap_num(rowSums(d$alloc)),
+      out <- data.frame(Period = dg()$nm, `Aggregate production` = ap_num(rowSums(d$alloc)),
                         check.names = FALSE, stringsAsFactors = FALSE)
       for (j in seq_len(ncol(d$alloc))) out[[colnames(d$alloc)[j]]] <- ap_num(d$alloc[, j])
       out
@@ -1074,7 +1155,7 @@ aggregate_planning_server <- function(id) {
     output$dg_plot <- renderPlot({
       d <- dg()
       m <- t(d$alloc)
-      colnames(m) <- periods()
+      colnames(m) <- dg()$nm
       barplot(m, beside = FALSE, col = grDevices::hcl.colors(nrow(m), "Teal"),
               xlab = "Period", ylab = "Units", main = "Production by product family",
               legend.text = rownames(m), args.legend = list(x = "topleft", bty = "n"))
@@ -1087,13 +1168,13 @@ aggregate_planning_server <- function(id) {
     })
 
     output$dg_sec_title <- renderText({
-      if (dg()$mode == "sqrt") "Implied cycle coverage in each period (Q / lambda, periods)"
-      else "Number of runs in each period (allocation / EOQ)"
+      if (dg()$mode == "sqrt") "How many periods of demand each lot covers"
+      else "Number of production runs in each period"
     })
 
     output$dg_runs <- renderTable({
       d <- dg()
-      out <- data.frame(Period = periods(), stringsAsFactors = FALSE)
+      out <- data.frame(Period = dg()$nm, stringsAsFactors = FALSE)
       for (j in seq_len(ncol(d$secondary))) out[[colnames(d$secondary)[j]]] <- ap_num(d$secondary[, j])
       out
     })

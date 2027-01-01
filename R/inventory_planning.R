@@ -54,6 +54,32 @@ inv_css <- tags$style(HTML("
 
 inv_banner <- function(title, subtitle) div(class = "inv-banner", h2(title), p(subtitle))
 
+# ---------- Symbols explained in the guide cards ----------
+inv_sym <- list(
+  lambda = c("\u03bb", "Demand", "units sold or used per year"),
+  K   = c("K", "Order or setup cost", "cost of placing one order (or preparing one production run), whatever its size"),
+  h   = c("h", "Holding cost", "cost of keeping one unit in stock for one year: storage, insurance, tied-up money"),
+  I   = c("I", "Interest rate", "yearly cost of tied-up money and storage, in % of the unit cost. h = I x c"),
+  c   = c("c", "Unit cost", "price you pay for one unit"),
+  Q   = c("Q*", "Order quantity", "how many units to order (or produce) each time. EOQ = economic order quantity"),
+  T   = c("T", "Cycle time", "time between two orders or runs"),
+  tau = c("\u03c4", "Lead time", "time between placing an order and receiving it"),
+  R   = c("R", "Reorder point", "stock level at which the next order is placed"),
+  P   = c("P", "Production rate", "units you can produce per year. It must be larger than the demand"),
+  h1  = c("h'", "Adjusted holding cost", "smaller than h, because stock builds up slowly while you also sell"),
+  T1  = c("T\u2081", "Uptime", "part of the cycle in which you produce"),
+  T2  = c("T\u2082", "Downtime", "part of the cycle in which you only sell from stock"),
+  H   = c("H", "Maximum inventory", "highest stock level, reached at the end of a run"),
+  r   = c("r", "Selling price", "price you get for one unit"),
+  v   = c("v", "Salvage value", "what you still get for a unit that is left over"),
+  g   = c("g", "Penalty cost", "extra loss when a customer finds no stock, for example lost goodwill"),
+  co  = c("c\u2092", "Overage cost", "loss for one unit too many: c \u2013 v"),
+  cu  = c("c\u1d64", "Underage cost", "loss for one unit too few: r \u2013 c + g"),
+  CR  = c("CR", "Critical ratio", "underage / (underage + overage): the best probability of meeting all demand"),
+  u   = c("u", "Starting inventory", "units you already have")
+)
+inv_symbols <- function(...) unname(inv_sym[c(...)])
+
 # ---------- Formatting ----------
 # Thousands separators, trailing zeros removed; numbers below 1 keep 4 decimals
 inv_num <- function(x, digits = 2) {
@@ -76,8 +102,12 @@ inv_display <- function(df) {
 # "1 unit", "200 units"
 inv_units <- function(n) paste(inv_num(n), if (isTRUE(all.equal(n, 1))) "unit" else "units")
 
-# Round up to whole units (a tiny tolerance avoids 200.0000001 -> 201)
-inv_ceil <- function(x) ceiling(x - 1e-7 * pmax(1, abs(x)))
+# Round up to whole units (allow floating-point error at integer values)
+inv_ceil <- function(x) {
+  nearest <- round(x)
+  tol <- pmin(1e-6, 8 * .Machine$double.eps * pmax(1, abs(x)))
+  ifelse(nearest > 0 & abs(x - nearest) <= tol, nearest, ceiling(x))
+}
 
 # ---------- Time units ----------
 inv_time_units <- c("day" = "day", "week" = "week", "month" = "month", "year" = "year")
@@ -203,8 +233,14 @@ inv_parse_items <- function(tab) {
                     K = num("K"), h = num("h"), I = num("I"), lead = num("lead"), P = num("P"),
                     price = num("price"), salvage = num("salvage"), stringsAsFactors = FALSE)
   out$code[is.na(out$code) | out$code == ""] <- paste("Row", which(is.na(out$code) | out$code == ""))
-  # an interest rate written as 0.25 means 25%
-  if (any(!is.na(out$I)) && max(abs(out$I), na.rm = TRUE) <= 1) out$I <- out$I * 100
+  # 25, "25%" and 0.25 all mean 25%. Excel stores a cell formatted as 25% as 0.25, also under a "(%)" header.
+  # Cells written with a % sign are never changed; under a "(%)" header a 1 means 1%.
+  if (!is.na(col$I)) {
+    raw_rate <- df[[col$I]]
+    idx <- !grepl("%", as.character(raw_rate), fixed = TRUE) & !is.na(out$I)
+    top <- if (any(idx)) max(abs(out$I[idx])) else Inf
+    if (top < 1 || (top == 1 && !grepl("%", col$I, fixed = TRUE))) out$I[idx] <- out$I[idx] * 100
+  }
   unit_of <- function(k, default) {
     if (is.na(col[[k]])) return(default)
     for (u in inv_time_units) if (grepl(u, col[[k]], ignore.case = TRUE)) return(u)
@@ -278,16 +314,18 @@ inv_grid_server <- function(id, sample_df, cols, next_row, min_rows = 1, loaded 
 
 # ---------- Input fields shared by the single-item tabs ----------
 inv_item_ui <- function(ns) {
-  tagList(selectInput(ns("item"), "Item data", choices = c("Manual input" = "")), uiOutput(ns("item_note")))
+  tagList(step_h(1, "Item"),
+          selectInput(ns("item"), lab("Fill in from the item list", "Choose an item of the list above to fill in the fields below, or type the values yourself."),
+                      choices = c("Type the values myself" = "")), uiOutput(ns("item_note")))
 }
 
-inv_rate_ui <- function(ns, id, label, value, unit) {
-  fluidRow(column(7, numericInput(ns(id), label, value = value, min = 0)),
-           column(5, selectInput(ns(paste0(id, "_unit")), "per", choices = inv_time_units, selected = unit)))
+inv_rate_ui <- function(ns, id, label, help, value, unit) {
+  fluidRow(column(7, numericInput(ns(id), lab(label, help), value = value, min = 0)),
+           column(5, selectInput(ns(paste0(id, "_unit")), "units per", choices = inv_time_units, selected = unit)))
 }
 
 inv_lead_ui <- function(ns, value, unit) {
-  fluidRow(column(7, numericInput(ns("lead"), "Lead time", value = value, min = 0)),
+  fluidRow(column(7, numericInput(ns("lead"), lab("Lead time (\u03c4)", "Time between placing an order and receiving it."), value = value, min = 0)),
            column(5, selectInput(ns("lead_unit"), "in",
                                  choices = c("days" = "day", "weeks" = "week", "months" = "month", "years" = "year"),
                                  selected = unit)))
@@ -295,14 +333,14 @@ inv_lead_ui <- function(ns, value, unit) {
 
 inv_hold_ui <- function(ns, mode, h, I, c = NULL) {
   tagList(
-    radioButtons(ns("h_mode"), "Holding cost",
-                 choices = c("Enter h directly" = "direct", "h = I x c (interest rate x unit cost)" = "ic"),
+    radioButtons(ns("h_mode"), lab("Holding cost (h)", "Cost of keeping one unit in stock for one year: storage, insurance and the money tied up in it."),
+                 choices = c("I know the cost per unit" = "direct", "Calculate it from an interest rate (h = I x c)" = "ic"),
                  selected = mode),
     conditionalPanel("input.h_mode == 'direct'", ns = ns,
-                     numericInput(ns("h"), "h (per unit per year)", value = h, min = 0)),
+                     numericInput(ns("h"), "Holding cost per unit per year (h)", value = h, min = 0)),
     conditionalPanel("input.h_mode == 'ic'", ns = ns,
-                     numericInput(ns("I"), "I (annual interest rate, %)", value = I, min = 0)),
-    if (!is.null(c)) numericInput(ns("c"), "Unit cost c (optional if h is entered directly)", value = c, min = 0)
+                     numericInput(ns("I"), lab("Annual interest rate (I), in %", "Yearly cost of tied-up money, storage and insurance as a percentage of the unit cost. 20 to 30% is typical."), value = I, min = 0)),
+    if (!is.null(c)) numericInput(ns("c"), lab("Unit cost (c)", "Price or production cost of one unit. If you enter the holding cost yourself, this field may stay empty."), value = c, min = 0)
   )
 }
 
@@ -314,7 +352,7 @@ inv_item_server <- function(input, output, session, data, map) {
   observeEvent(data(), {
     it <- data()$items
     updateSelectInput(session, "item", selected = "",
-                      choices = c("Manual input" = "", if (!is.null(it)) setNames(it$code, paste("Item", it$code))))
+                      choices = c("Type the values myself" = "", if (!is.null(it)) setNames(it$code, paste("Item", it$code))))
   })
   observeEvent(input$item, {
     it <- data()$items
@@ -377,20 +415,16 @@ inv_read_common <- function(input, wd, need_c = TRUE, need_lead = TRUE, K_label 
 }
 
 # ---------- Result area shared by the single-item tabs ----------
-# Warnings, or: policy sentence, results table, plot, download button
-inv_result_ui <- function(ns, plot_title, extra = NULL, plot_height = "360px") {
-  tagList(
-    uiOutput(ns("warnings")),
-    conditionalPanel(
-      "output.ok", ns = ns,
-      uiOutput(ns("policy")),
-      h4(class = "inv-h", "Results"),
-      div(class = "inv-tbl", tableOutput(ns("table"))),
-      downloadButton(ns("download"), "Download the policy table (.csv)", class = "btn-sm"),
-      extra,
-      h4(class = "inv-h", plot_title),
-      plotOutput(ns("plot"), height = plot_height)
-    )
+# Recommendation, key numbers, plot, details, download button
+inv_result_ui <- function(ns, guide, extra = NULL, plot_height = "360px", table_title = "Details") {
+  result_panel(
+    ns, guide,
+    uiOutput(ns("policy")), uiOutput(ns("cards")),
+    plotOutput(ns("plot"), height = plot_height),
+    extra,
+    h4(class = "inv-h", table_title),
+    div(class = "inv-tbl", tableOutput(ns("table"))),
+    downloadButton(ns("download"), "Download this table (.csv)", class = "btn-sm")
   )
 }
 
@@ -403,15 +437,16 @@ inv_download <- function(name, df) {
                   })
 }
 
-# msgs: reactive with the warnings; sentence, table: reactives; name: file name of the download
-inv_result_server <- function(output, msgs, sentence, table, name) {
-  output$warnings <- renderUI(inv_warn_box(msgs()))
-  output$ok <- reactive(length(msgs()) == 0)
-  outputOptions(output, "ok", suspendWhenHidden = FALSE)
-  output$policy <- renderUI(div(class = "inv-policy", sentence()))
+# sentence, cards, table: reactives; name: file name of the download
+inv_result_server <- function(output, sentence, cards, table, name) {
+  output$policy <- renderUI(answer(sentence()))
+  output$cards <- renderUI(kpis(cards()))
   output$table <- renderTable(inv_display(table()))
   output$download <- inv_download(name, table)
 }
+
+# Stops the calculation and shows the messages when there are problems in the inputs
+inv_stop_if <- function(msgs) validate(need(length(msgs) == 0, paste(msgs, collapse = "\n")))
 
 
 # ############################################################
@@ -470,15 +505,24 @@ inv_abc_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
-      p("The items come from the item list above (item code, annual demand, unit cost)."),
-      numericInput(ns("limA"), "Upper limit of class A (cumulative % of $ volume)", value = 80, min = 1, max = 99),
-      numericInput(ns("limB"), "Upper limit of class B (cumulative % of $ volume)", value = 95, min = 1, max = 100),
-      helpText("An item is in class A if its cumulative % is not above the first limit, in class B if it is not",
-               "above the second limit, and in class C otherwise. The largest item is always in class A.")
+      step_h(1, "Items"),
+      p("The items come from the item list above."),
+      step_h(2, "Limits of the classes"),
+      numericInput(ns("limA"), lab("Class A: up to this % of the total value", "The most valuable items that together make up this share of the yearly value. 80% is common."), value = 80, min = 1, max = 99),
+      numericInput(ns("limB"), lab("Class B: up to this % of the total value", "The next items, up to this share. All the others are class C. 95% is common."), value = 95, min = 1, max = 100),
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
-      inv_result_ui(ns, "Pareto chart", plot_height = "420px",
+      inv_result_ui(ns, guide("Which items deserve most of our attention?",
+                              "A few items usually make up most of the money spent. ABC analysis finds them, so you can control them closely and keep simple rules for the rest.",
+                              list("Use the sample list or upload your own items above.", "Keep the limits 80% and 95% or change them.", "Press Run."),
+                              list(c("A", "Class A", "few items with most of the value: control them closely"),
+                                   c("B", "Class B", "items in between: normal control"),
+                                   c("C", "Class C", "many items with little value: simple rules, larger stocks"),
+                                   c("$", "Annual $ volume", "annual demand x unit cost of an item"),
+                                   c("\u03a3%", "Cumulative %", "share of the total value, added up from the most valuable item"))),
+                    plot_height = "420px", table_title = "Class of every item",
                     extra = tagList(h4(class = "inv-h", "Summary by class"),
                                     div(class = "inv-tbl", tableOutput(ns("summary")))))
     )
@@ -487,29 +531,25 @@ inv_abc_ui <- function(id) {
 
 inv_abc_server <- function(id, data) {
   moduleServer(id, function(input, output, session) {
-    msgs <- reactive({
+    r <- eventReactive(input$run, {
       d <- data()
-      if (!is.null(d$error)) return(d$error)
+      inv_stop_if(d$error)
       a <- input$limA; b <- input$limB
       m <- c(inv_item_problems(d$items), inv_check(a, "The limit of class A"), inv_check(b, "The limit of class B"))
       if (is.null(inv_check(a, "")) && is.null(inv_check(b, "")) && (a >= b || b > 100)) {
         m <- c(m, "The limits must be in increasing order and not above 100%.")
       }
-      m
+      inv_stop_if(m)
+      list(tab = inv_abc(d$items$code, d$items$demand, d$items$cost, a, b), a = a, b = b)
     })
-    res <- reactive({
-      req(length(msgs()) == 0)
-      it <- data()$items
-      inv_abc(it$code, it$demand, it$cost, input$limA, input$limB)
-    })
-    sentence <- reactive({
-      s <- inv_abc_summary(res())
-      sprintf("Control class A most closely: %s of %s items (%s%%) make up %s%% of the annual $ volume.",
-              s$Items[1], nrow(res()), inv_num(s[["% of items"]][1], 1), inv_num(s[["% of $ volume"]][1], 1))
-    })
-    inv_result_server(output, msgs, sentence, res, "abc_analysis")
-    output$summary <- renderTable(inv_display(inv_abc_summary(res())))
-    output$plot <- renderPlot(inv_plot_pareto(res(), input$limA, input$limB))
+    run_server(input, output, r, extra = data)
+    s <- reactive(inv_abc_summary(r()$tab))
+    sentence <- reactive(sprintf("Control class A most closely: %s of %s items (%s%%) make up %s%% of the annual $ volume.",
+                                 s()$Items[1], nrow(r()$tab), inv_num(s()[["% of items"]][1], 1), inv_num(s()[["% of $ volume"]][1], 1)))
+    cards <- reactive(setNames(paste(s()$Items, "items"), paste0("Class ", s()$Class, " (", inv_num(s()[["% of $ volume"]], 1), "% of the value)")))
+    inv_result_server(output, sentence, cards, reactive(r()$tab), "abc_analysis")
+    output$summary <- renderTable(inv_display(s()))
+    output$plot <- renderPlot(inv_plot_pareto(r()$tab, r()$a, r()$b))
   })
 }
 
@@ -523,9 +563,10 @@ inv_abc_server <- function(id, data) {
 # already on the way, so R = lambda * tau - n * Q.
 inv_policy <- function(Q, lambda, K, h, tau) {
   ltd <- lambda * tau
-  n <- floor(ltd / Q + 1e-9)
+  n <- floor(ltd / Q)
+  if (abs(ltd - (n + 1) * Q) <= min(1e-6, 8 * .Machine$double.eps * abs(ltd))) n <- n + 1
   R <- ltd - n * Q
-  if (abs(R) < 1e-7 * max(1, ltd)) R <- 0
+  if (abs(R) <= min(1e-6, 8 * .Machine$double.eps * abs(ltd))) R <- 0
   list(Q = Q, orders = lambda / Q, T = Q / lambda, order_cost = K * lambda / Q, hold_cost = h * Q / 2,
        total = K * lambda / Q + h * Q / 2, ltd = ltd, onway = n, R = R)
 }
@@ -621,43 +662,61 @@ inv_policy_table <- function(d, wd) {
 
 inv_eoq_ui <- function(id) {
   ns <- NS(id)
+  g_all <- guide("What is the best order policy for each of our items?",
+                 "Calculates the order quantity and the reorder point of every item in the item list above, in one table.",
+                 list("The item list needs the order cost, the lead time and the holding cost or the interest rate.", "Press Calculate all items."),
+                 inv_symbols("Q", "R", "T"))
   tabsetPanel(
     tabPanel("Single item", br(), sidebarLayout(
       sidebarPanel(
         width = 4,
         inv_item_ui(ns),
-        inv_rate_ui(ns, "demand", "Demand (units)", 3120, "year"),
-        numericInput(ns("K"), "Order cost K (per order)", value = 30, min = 0),
+        inv_rate_ui(ns, "demand", "Demand (\u03bb)", "Units sold or used in the chosen time unit.", 3120, "year"),
+        step_h(2, "Costs"),
+        numericInput(ns("K"), lab("Cost of one order (K)", "Paid for every order, whatever its size: paperwork, transport, receiving."), value = 30, min = 0),
         inv_hold_ui(ns, "ic", h = 20, I = 25, c = 80),
-        inv_lead_ui(ns, 2, "week")
+        step_h(3, "Supplier"),
+        inv_lead_ui(ns, 2, "week"),
+        run_ui(ns)
       ),
-      mainPanel(width = 8, inv_result_ui(ns, "Inventory level over time"))
+      mainPanel(width = 8, inv_result_ui(ns, guide(
+        "How much should we order, and when?",
+        "Large orders mean few orders but much stock, small orders the opposite. The EOQ is the quantity with the smallest total cost. Use it for items with a steady demand.",
+        list("Choose an item of the list or type the values.", "Enter the cost of one order and the holding cost.", "Press Run."),
+        inv_symbols("lambda", "K", "h", "I", "c", "tau", "Q", "R", "T"))))
     )),
     tabPanel("Policy table for all items", br(),
-             div(class = "inv-note", "The EOQ policy (rounded up to whole units) of every item in the item list above.",
-                 "The list needs the order cost, the lead time and the holding cost h or the interest rate."),
-             uiOutput(ns("all_warn")),
-             div(class = "inv-tbl", tableOutput(ns("all_table"))),
-             downloadButton(ns("all_download"), "Download the policy table (.csv)", class = "btn-sm"))
+             div(style = "max-width:300px;margin-bottom:14px;", actionButton(ns("all_run"), "\u25b6 Calculate all items", class = "btn-run", width = "100%")),
+             result_panel(ns, g_all, id = "all_run",
+                          div(class = "inv-tbl", tableOutput(ns("all_table"))),
+                          downloadButton(ns("all_download"), "Download this table (.csv)", class = "btn-sm")))
   )
 }
 
 inv_eoq_server <- function(id, data, wd) {
   moduleServer(id, function(input, output, session) {
     inv_item_server(input, output, session, data, c(demand = "demand", K = "K", c = "cost", hold = "hold", lead = "lead"))
-    p <- reactive(inv_read_common(input, wd()))
-    msgs <- reactive(p()$msgs)
-    res <- reactive({ req(length(msgs()) == 0); inv_eoq(p()$lambda, p()$K, p()$h, p()$tau) })
-    inv_result_server(output, msgs, reactive(inv_order_sentence(res()$used, wd())),
-                      reactive(inv_eoq_table(res(), p())), "eoq_policy")
-    output$plot <- renderPlot(inv_plot_eoq(res()$used, p()$tau, wd()))
-
-    all_msgs <- reactive({
-      d <- data()
-      if (!is.null(d$error)) d$error else inv_check(wd(), "Working days per year")
+    r <- eventReactive(input$run, {
+      p <- inv_read_common(input, wd())
+      inv_stop_if(p$msgs)
+      c(inv_eoq(p$lambda, p$K, p$h, p$tau), list(p = p))
     })
-    all <- reactive({ req(length(all_msgs()) == 0); inv_policy_table(data(), wd()) })
-    output$all_warn <- renderUI(inv_warn_box(all_msgs()))
+    run_server(input, output, r, extra = wd)
+    cards <- reactive({
+      u <- r()$used
+      c("Order quantity (Q)" = inv_units(u$Q), "Reorder point (R)" = inv_units(u$R), "Time between orders" = inv_duration(u$T, r()$p$wd),
+        "Ordering + holding cost per year" = inv_num(u$total))
+    })
+    inv_result_server(output, reactive(inv_order_sentence(r()$used, r()$p$wd)), cards,
+                      reactive(inv_eoq_table(r(), r()$p)), "eoq_policy")
+    output$plot <- renderPlot(inv_plot_eoq(r()$used, r()$p$tau, r()$p$wd))
+
+    all <- eventReactive(input$all_run, {
+      d <- data()
+      inv_stop_if(c(d$error, inv_check(wd(), "Working days per year")))
+      inv_policy_table(d, wd())
+    })
+    run_server(input, output, all, id = "all_run", inputs = "^$", extra = reactive(list(data(), wd())))
     output$all_table <- renderTable(inv_display(all()))
     output$all_download <- inv_download("policy_table_all_items", all)
   })
@@ -682,7 +741,7 @@ inv_epq_table <- function(r, p) {
                                        check.names = FALSE)
   out <- rbind(
     row("Production lot size Q (units)", function(x) x$Q),
-    row("Modified holding cost h' = h (1 - lambda / P)", function(x) r$h1),
+    row("Adjusted holding cost h' = h x (1 - demand / P)", function(x) r$h1),
     row("Production runs per year", function(x) x$runs),
     row("Cycle time T (working days)", function(x) x$T * p$wd),
     row("Uptime T1 (working days)", function(x) x$T1 * p$wd),
@@ -721,40 +780,47 @@ inv_epq_ui <- function(id) {
     sidebarPanel(
       width = 4,
       inv_item_ui(ns),
-      inv_rate_ui(ns, "demand", "Demand (units)", 2500, "year"),
-      inv_rate_ui(ns, "P", "Production rate P (units)", 10000, "year"),
-      numericInput(ns("K"), "Setup cost K (per run)", value = 50, min = 0),
-      inv_hold_ui(ns, "ic", h = 0.6, I = 30, c = 2)
+      inv_rate_ui(ns, "demand", "Demand (\u03bb)", "Units sold or used in the chosen time unit.", 2500, "year"),
+      inv_rate_ui(ns, "P", "Production rate (P)", "Units you can produce in the chosen time unit when the line is running. It must be larger than the demand.", 10000, "year"),
+      step_h(2, "Costs"),
+      numericInput(ns("K"), lab("Cost of one setup (K)", "Paid for every production run: preparing machines, cleaning, test pieces."), value = 50, min = 0),
+      inv_hold_ui(ns, "ic", h = 0.6, I = 30, c = 2),
+      run_ui(ns)
     ),
-    mainPanel(width = 8, inv_result_ui(ns, "Inventory level over time"))
+    mainPanel(width = 8, inv_result_ui(ns, guide(
+      "We make the item ourselves: how many units per production run?",
+      "Like the EOQ, but the units arrive one by one while the line is running, so the stock builds up slowly. EPQ = economic production quantity.",
+      list("Choose an item of the list or type the values.", "Enter the production rate, the setup cost and the holding cost.", "Press Run."),
+      inv_symbols("lambda", "P", "K", "h", "h1", "Q", "T1", "T2", "H"))))
   )
 }
 
 inv_epq_server <- function(id, data, wd) {
   moduleServer(id, function(input, output, session) {
     inv_item_server(input, output, session, data, c(demand = "demand", K = "K", c = "cost", hold = "hold", P = "P"))
-    p <- reactive({
+    r <- eventReactive(input$run, {
       p <- inv_read_common(input, wd(), need_lead = FALSE, K_label = "Setup cost K")
-      m <- inv_check(input$P, "Production rate P")
-      p$msgs <- c(p$msgs, m)
-      if (length(p$msgs) == 0) {
-        p$P <- input$P * inv_per_year(input$P_unit, wd())
-        if (p$P <= p$lambda * (1 + 1e-9)) {
-          p$msgs <- sprintf("The production rate P (%s per year) must be larger than the demand (%s per year); otherwise the plant cannot meet the demand.",
-                            inv_num(p$P), inv_num(p$lambda))
-        }
+      inv_stop_if(c(p$msgs, inv_check(input$P, "Production rate P")))
+      p$P <- input$P * inv_per_year(input$P_unit, wd())
+      if (p$P <= p$lambda * (1 + 1e-9)) {
+        inv_stop_if(sprintf("The production rate P (%s per year) must be larger than the demand (%s per year); otherwise the plant cannot meet the demand.",
+                            inv_num(p$P), inv_num(p$lambda)))
       }
-      p
+      c(inv_epq(p$lambda, p$P, p$K, p$h), list(p = p))
     })
-    msgs <- reactive(p()$msgs)
-    res <- reactive({ req(length(msgs()) == 0); inv_epq(p()$lambda, p()$P, p()$K, p()$h) })
+    run_server(input, output, r, extra = wd)
     sentence <- reactive({
-      u <- res()$used
+      u <- r()$used; w <- r()$p$wd
       sprintf("Produce %s per run and start a new run when the stock reaches zero; this happens about every %s, and each run takes about %s.",
-              inv_units(u$Q), inv_duration(u$T, wd()), inv_duration(u$T1, wd()))
+              inv_units(u$Q), inv_duration(u$T, w), inv_duration(u$T1, w))
     })
-    inv_result_server(output, msgs, sentence, reactive(inv_epq_table(res(), p())), "epq_policy")
-    output$plot <- renderPlot(inv_plot_epq(res()$used, wd()))
+    cards <- reactive({
+      u <- r()$used
+      c("Units per run (Q)" = inv_units(u$Q), "Highest stock (H)" = inv_units(ceiling(u$H)), "Time between runs" = inv_duration(u$T, r()$p$wd),
+        "Setup + holding cost per year" = inv_num(u$total))
+    })
+    inv_result_server(output, sentence, cards, reactive(inv_epq_table(r(), r()$p)), "epq_policy")
+    output$plot <- renderPlot(inv_plot_epq(r()$used, r()$p$wd))
   })
 }
 
@@ -772,6 +838,7 @@ inv_check_breaks <- function(b) {
   if (any(b$from < 0, na.rm = TRUE))   m <- c(m, "Quantities in the price table cannot be negative.")
   if (any(b$price <= 0, na.rm = TRUE)) m <- c(m, "Unit prices must be greater than zero.")
   if (length(m)) return(m)
+  if (any(b$from != floor(b$from))) m <- c(m, "Price breaks must be whole quantities.")
   if (b$from[1] > 1) m <- c(m, "The first price range must start at 0 (or 1).")
   if (any(diff(b$from) <= 0)) m <- c(m, "The price breaks are not in increasing order: every 'From quantity' must be larger than the one above it.")
   if (any(diff(b$price) > 0)) m <- c(m, "The unit price must not increase when the order quantity increases.")
@@ -850,19 +917,28 @@ inv_discount_ui <- function(id) {
     sidebarPanel(
       width = 4,
       inv_item_ui(ns),
-      inv_rate_ui(ns, "demand", "Demand (units)", 6240, "year"),
-      numericInput(ns("K"), "Order cost K (per order)", value = 12, min = 0),
+      inv_rate_ui(ns, "demand", "Demand (\u03bb)", "Units sold or used in the chosen time unit.", 6240, "year"),
+      step_h(2, "Costs"),
+      numericInput(ns("K"), lab("Cost of one order (K)", "Paid for every order, whatever its size: paperwork, transport, receiving."), value = 12, min = 0),
       inv_hold_ui(ns, "ic", h = 1.33, I = 14),
-      helpText("With I x c the holding cost is computed separately for every price."),
-      inv_lead_ui(ns, 1, "week"),
-      h4("Price breaks"),
+      conditionalPanel("input.h_mode == 'ic'", ns = ns, helpText("The holding cost is calculated separately for every price of the table below.")),
+      step_h(3, "Price list of the supplier"),
       inv_grid_ui(ns("breaks")),
-      helpText("Each price applies to ALL units of an order of at least 'From quantity' units.",
-               "EOQ above its range: skipped, a lower price is available. EOQ below its range: the breakpoint is the candidate.")
+      helpText("Each price applies to ALL units of an order of at least this size."),
+      step_h(4, "Delivery"),
+      inv_lead_ui(ns, 1, "week"),
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
-      inv_result_ui(ns, "Cost curves", plot_height = "420px",
+      inv_result_ui(ns, guide("The supplier is cheaper for large orders: is it worth ordering more?",
+                              "Compares the lower price with the cost of the extra stock, for every price of the list. The discount applies to all units of the order.",
+                              list("Choose an item of the list or type the values.", "Copy the price list of the supplier.", "Press Run."),
+                              c(inv_symbols("lambda", "K", "h", "Q", "R"),
+                                list(c("EOQ", "Economic order quantity", "the best quantity for one price, if there were no limits"),
+                                     c("Yes?", "Realizable", "the EOQ lies inside the range in which its price is valid"),
+                                     c("Q?", "Candidate Q", "the best allowed quantity for one price: its EOQ, or the smallest quantity that gets this price. Empty if the EOQ is above the range, because the next lower price is then cheaper")))),
+                    plot_height = "420px", table_title = "Comparison of the prices",
                     extra = tagList(h4(class = "inv-h", "Best policy"), div(class = "inv-tbl", tableOutput(ns("best")))))
     )
   )
@@ -871,32 +947,34 @@ inv_discount_ui <- function(id) {
 inv_discount_server <- function(id, data, wd) {
   moduleServer(id, function(input, output, session) {
     inv_item_server(input, output, session, data, c(demand = "demand", K = "K", hold = "hold", lead = "lead"))
-    breaks <- inv_grid_server("breaks", inv_sample_breaks, c(from = "From quantity", price = "Unit price"),
+    breaks <- inv_grid_server("breaks", inv_sample_breaks,
+                              list(from = lab("From quantity", "Smallest order that gets this price. The first row starts at 0."), price = lab("Unit price", "Price of one unit for an order of at least this size.")),
                               next_row = function(df) data.frame(from = NA_real_, price = NA_real_))
-    p <- reactive({
+    r <- eventReactive(input$run, {
       p <- inv_read_common(input, wd(), need_c = FALSE)
-      p$msgs <- c(p$msgs, inv_check_breaks(breaks()))
-      p
-    })
-    msgs <- reactive(p()$msgs)
-    res <- reactive({ req(length(msgs()) == 0); inv_discount(p()$lambda, p()$K, breaks(), h = p()$h, I = p()$I) })
-    used <- reactive({
-      u <- inv_policy(res()$Q, p()$lambda, p()$K, res()$h[res()$best], p()$tau)
+      inv_stop_if(c(p$msgs, inv_check_breaks(breaks())))
+      res <- inv_discount(p$lambda, p$K, breaks(), h = p$h, I = p$I)
+      u <- inv_policy(res$Q, p$lambda, p$K, res$h[res$best], p$tau)
       u$R <- inv_ceil(u$R)
-      u
+      list(res = res, used = u, p = p)
     })
+    run_server(input, output, r, extra = wd)
+    res <- reactive(r()$res)
+    used <- reactive(r()$used)
     sentence <- reactive({
-      paste(inv_order_sentence(used(), wd()),
+      paste(inv_order_sentence(used(), r()$p$wd),
             sprintf("The unit price is %s and the total annual cost is %s.", inv_num(res()$price), inv_num(res()$total)))
     })
-    inv_result_server(output, msgs, sentence, reactive(res()$tab), "quantity_discount_policy")
+    cards <- reactive(c("Order quantity (Q)" = inv_units(used()$Q), "Unit price" = inv_num(res()$price), "Reorder point (R)" = inv_units(used()$R),
+                        "Total annual cost, with purchases" = inv_num(res()$total)))
+    inv_result_server(output, sentence, cards, reactive(res()$tab), "quantity_discount_policy")
     output$best <- renderTable({
       u <- used()
       inv_display(data.frame(`Order quantity Q` = u$Q, `Unit price` = res()$price, `Orders per year` = u$orders,
                              `Weeks between orders` = u$T * 52, `Reorder point R` = u$R, `Orders on the way` = u$onway,
                              `Total annual cost` = res()$total, check.names = FALSE))
     })
-    output$plot <- renderPlot(inv_plot_discount(res(), p()$lambda, p()$K))
+    output$plot <- renderPlot(inv_plot_discount(res(), r()$p$lambda, r()$p$K))
   })
 }
 
@@ -974,25 +1052,28 @@ inv_newsvendor <- function(cost, price, salvage, penalty, dist, u = 0) {
          profit = (price - cost) * inv_nv_mean(dist) - G)
   }
   Qr <- inv_ceil(Q)
-  list(co = co, cu = cu, cr = cr, exact = f(Q), used = f(Qr), order = max(0, inv_ceil(Qr - u)), u = u)
+  order <- max(0, inv_ceil(Qr - u))
+  list(co = co, cu = cu, cr = cr, target = Q, target_rounded = Qr,
+       exact = f(max(Q, u)), used = f(u + order), order = order, u = u)
 }
 
 inv_nv_table <- function(r, dist) {
   row <- function(label, a, b = a) data.frame(Measure = label, `Exact optimum` = a, `Rounded policy (used)` = b, check.names = FALSE)
   e <- r$exact; u <- r$used
   rbind(
-    row("Overage cost co = c - v", r$co),
-    row("Underage cost cu = r - c + g", r$cu),
-    row("Critical ratio cu / (cu + co)", round(r$cr, 4)),
+    row("Overage cost (one unit too many) = c - v", r$co),
+    row("Underage cost (one unit too few) = r - c + g", r$cu),
+    row("Critical ratio = underage / (underage + overage)", round(r$cr, 4)),
     if (dist$type == "normal") row("z value of the critical ratio", qnorm(r$cr)),
-    row("Optimal stock level Q* (units)", e$Q, u$Q),
+    row("Optimal stock level Q* (units)", r$target, r$target_rounded),
     row("Starting inventory u (units)", r$u),
     row("Units to order now", max(0, e$Q - r$u), r$order),
+    row("Stock after ordering (units)", e$Q, u$Q),
     row("Probability that all demand is met (%)", 100 * e$met, 100 * u$met),
     row("Expected units left over", e$over, u$over),
     row("Expected units short", e$short, u$short),
     row("Expected overage + underage cost", e$G, u$G),
-    row("Expected profit", e$profit, u$profit)
+    row(if (r$u > 0) "Expected profit (starting stock valued at unit cost)" else "Expected profit", e$profit, u$profit)
   )
 }
 
@@ -1006,13 +1087,18 @@ inv_plot_newsvendor <- function(r, dist) {
   } else {
     d <- dist$tab
     pad <- max(diff(range(d$demand)) * 0.08, 1)
-    x <- seq(max(0, min(d$demand) - pad), max(c(d$demand, Q)) + pad, length.out = 300)
+    x <- seq(max(0, min(d$demand, Q) - pad), max(c(d$demand, Q)) + pad, length.out = 300)
     plot(stepfun(d$demand, c(0, cumsum(d$prob))), xlim = range(x), ylim = c(0, 1), lwd = 2.5, col = "#0f766e", pch = 19,
          xlab = "Demand", ylab = "F(Q)", main = "Cumulative demand distribution")
   }
   abline(h = r$cr, lty = 2, col = "#f59e0b", lwd = 1.5); abline(v = Q, lty = 2, col = "#1e293b")
+  Qs <- r$target_rounded
+  if (Q > Qs) {                                                   # starting inventory above the target: show both levels
+    abline(v = Qs, lty = 3, col = "#475569")
+    text(Qs, 0.14, paste0("Q* = ", inv_num(Qs), " "), adj = 1, cex = 0.95, font = 2, col = "#475569")
+  }
   text(min(x), r$cr, paste("critical ratio =", inv_num(r$cr, 3)), adj = c(0, -0.5), cex = 0.85, col = "#b45309")
-  text(Q, 0.04, paste0(" Q* = ", inv_num(Q)), adj = if (Q > mean(range(x))) 1.05 else 0, cex = 0.95, font = 2)
+  text(Q, 0.04, paste0(if (Q > Qs) " Stock = " else " Q* = ", inv_num(Q)), adj = if (Q > mean(range(x))) 1.05 else 0, cex = 0.95, font = 2)
   G <- vapply(x, function(q) {
     s <- inv_nv_short(q, dist)
     r$co * (q - inv_nv_mean(dist) + s) + r$cu * s
@@ -1028,26 +1114,32 @@ inv_newsvendor_ui <- function(id) {
     sidebarPanel(
       width = 4,
       inv_item_ui(ns),
-      numericInput(ns("c"), "Unit cost c", value = 0.25, min = 0),
-      numericInput(ns("price"), "Selling price r", value = 0.75, min = 0),
-      numericInput(ns("salvage"), "Salvage value v (of an unsold unit)", value = 0.10, min = 0),
-      numericInput(ns("penalty"), "Penalty cost g for a lost customer (optional)", value = 0, min = 0),
-      numericInput(ns("u"), "Starting inventory u (optional)", value = 0, min = 0),
-      radioButtons(ns("dist"), "Demand in the period",
-                   choices = c("Normal distribution" = "normal", "Discrete table" = "discrete")),
+      step_h(2, "Prices and costs"),
+      numericInput(ns("c"), lab("Unit cost (c)", "What you pay for one unit."), value = 0.25, min = 0),
+      numericInput(ns("price"), lab("Selling price (r)", "What a customer pays for one unit."), value = 0.75, min = 0),
+      numericInput(ns("salvage"), lab("Salvage value (v)", "What you still get for a unit that is left over at the end. 0 if you throw it away."), value = 0.10, min = 0),
+      numericInput(ns("penalty"), lab("Penalty for a lost customer (g), optional", "Extra loss when a customer finds no stock, for example lost goodwill. Leave 0 if you do not know."), value = 0, min = 0),
+      numericInput(ns("u"), lab("Units already in stock (u), optional", "They are subtracted from the order."), value = 0, min = 0),
+      step_h(3, "Demand in the selling period"),
+      radioButtons(ns("dist"), lab("What do you know about the demand?", "Average and spread: demand is assumed to follow a normal distribution. Table: you list the possible demands and how likely they are."),
+                   choices = c("Average and spread (normal distribution)" = "normal", "A table of possible demands" = "discrete")),
       conditionalPanel("input.dist == 'normal'", ns = ns,
-                       numericInput(ns("mu"), "Mean", value = 11.73, min = 0),
-                       numericInput(ns("sigma"), "Standard deviation", value = 4.74, min = 0)),
+                       numericInput(ns("mu"), lab("Average demand (\u03bc)", "The mean demand of one selling period."), value = 11.73, min = 0),
+                       numericInput(ns("sigma"), lab("Standard deviation (\u03c3)", "How much the demand varies. In about 2 of 3 periods it is within one standard deviation of the average."), value = 4.74, min = 0)),
       conditionalPanel("input.dist == 'discrete'", ns = ns,
                        fileInput(ns("file"), "Upload the table (.csv / .xlsx) or edit it below", accept = c(".csv", ".xlsx", ".xls")),
                        uiOutput(ns("file_error")),
                        inv_grid_ui(ns("table_in")),
-                       helpText("Enter probabilities that add up to 1, or whole-number frequencies (e.g. number of weeks)."))
+                       helpText("Enter probabilities that add up to 1, or whole-number frequencies (e.g. number of weeks).")),
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
-      inv_result_ui(ns, "Demand distribution and expected cost",
-                    extra = conditionalPanel("input.dist == 'discrete'", ns = ns,
+      inv_result_ui(ns, guide("We can order only once before the season: how many units?",
+                              "For newspapers, fresh food, fashion or event tickets. Too many units are left over, too few mean lost sales. The best quantity balances both risks.",
+                              list("Enter the prices and costs.", "Describe the demand of the selling period.", "Press Run."),
+                              inv_symbols("c", "r", "v", "g", "co", "cu", "CR", "Q", "u")),
+                    extra = conditionalPanel(sprintf("output['%s']", ns("is_table")),
                                              h4(class = "inv-h", "Cumulative distribution"),
                                              div(class = "inv-tbl", tableOutput(ns("cdf")))))
     )
@@ -1063,7 +1155,7 @@ inv_newsvendor_server <- function(id, data) {
                error = function(e) list(error = conditionMessage(e)))
     })
     output$file_error <- renderUI(inv_warn_box(upload()$error))
-    grid <- inv_grid_server("table_in", inv_sample_discrete, c(demand = "Demand", prob = "Probability"),
+    grid <- inv_grid_server("table_in", inv_sample_discrete, list(demand = lab("Demand", "A possible demand in the period."), prob = lab("Probability", "How likely it is (0 to 1), or how often it happened.")),
                             next_row = function(df) data.frame(demand = NA_real_, prob = NA_real_),
                             loaded = reactive(req(upload()$df)))
     opt <- function(x) if (is.null(x) || is.na(x)) 0 else x              # empty optional field = 0
@@ -1079,26 +1171,33 @@ inv_newsvendor_server <- function(id, data) {
       c(m, if (input$dist == "normal") c(inv_check(input$mu, "Mean demand"), inv_check(input$sigma, "Standard deviation"))
         else inv_check_discrete(grid()))
     })
-    dist <- reactive({
-      req(length(msgs()) == 0)
-      if (input$dist == "normal") list(type = "normal", mu = input$mu, sigma = input$sigma)
-      else list(type = "discrete", tab = inv_clean_discrete(grid()))
+    r <- eventReactive(input$run, {
+      inv_stop_if(msgs())
+      dist <- if (input$dist == "normal") list(type = "normal", mu = input$mu, sigma = input$sigma)
+              else list(type = "discrete", tab = inv_clean_discrete(grid()))
+      list(res = inv_newsvendor(input$c, input$price, input$salvage, opt(input$penalty), dist, opt(input$u)), dist = dist)
     })
-    res <- reactive(inv_newsvendor(input$c, input$price, input$salvage, opt(input$penalty), dist(), opt(input$u)))
+    run_server(input, output, r)
+    res <- reactive(r()$res)
+    dist <- reactive(r()$dist)
+    output$is_table <- reactive(dist()$type == "discrete")
+    outputOptions(output, "is_table", suspendWhenHidden = FALSE)
     sentence <- reactive({
       r <- res()
       start <- if (r$u == 0) sprintf("Order %s for the period", inv_units(r$order))
       else if (r$order > 0) sprintf("Order %s to raise the stock from %s to %s", inv_units(r$order), inv_num(r$u), inv_units(r$used$Q))
-      else sprintf("Do not order: the starting inventory (%s) already covers the target of %s", inv_num(r$u), inv_units(r$used$Q))
-      level <- max(r$used$Q, r$u)
+      else sprintf("Do not order: the starting inventory (%s) already covers the target of %s", inv_num(r$u), inv_units(r$target_rounded))
+      level <- r$used$Q
       sprintf("%s; all demand is then met with a probability of %s%%.", start, inv_num(100 * inv_nv_cdf(level, dist()), 1))
     })
-    inv_result_server(output, msgs, sentence, reactive(inv_nv_table(res(), dist())), "newsvendor_policy")
+    cards <- reactive(c("Order now" = inv_units(res()$order), "Best stock level (Q*)" = inv_units(res()$target_rounded),
+                        "Critical ratio" = paste0(inv_num(100 * res()$cr, 1), "%"), "Expected profit" = inv_num(res()$used$profit)))
+    inv_result_server(output, sentence, cards, reactive(inv_nv_table(res(), dist())), "newsvendor_policy")
     output$cdf <- renderTable({
       req(dist()$type == "discrete")
       d <- dist()$tab
       data.frame(Demand = inv_num(d$demand), `Probability` = inv_num(d$prob, 4), `F(Q)` = inv_num(cumsum(d$prob), 4),
-                 ` ` = ifelse(d$demand == res()$exact$Q, "<-- first F(Q) >= critical ratio", ""), check.names = FALSE)
+                 ` ` = ifelse(d$demand == res()$target, "<-- first F(Q) >= critical ratio", ""), check.names = FALSE)
     })
     output$plot <- renderPlot(inv_plot_newsvendor(res(), dist()))
   })
@@ -1114,17 +1213,17 @@ inventory_planning_ui <- function(id) {
   tagList(
     inv_css,
     inv_banner("Inventory Planning",
-               "How much to order, when to order, and what the policy costs: ABC analysis, EOQ and reorder point, production lot size, quantity discounts and the newsvendor model."),
+               "How much should we order, when should we order, and what does it cost?"),
     div(class = "inv-data", fluidRow(
-      column(4, radioButtons(ns("source"), "Item list (used by all tabs)",
+      column(4, radioButtons(ns("source"), lab("Item list (used by all tabs)", "ABC analysis uses the whole list. In the other tabs you can fill in the fields from one item, or type your own values."),
                              choices = c("Use the sample data" = "sample", "Upload my own file (.csv / .xlsx)" = "upload")),
-             downloadLink(ns("sample_csv"), "Download the sample CSV")),
+             downloadLink(ns("sample_csv"), "Download the sample file to see the format")),
       column(5, conditionalPanel("input.source == 'upload'", ns = ns,
                                  fileInput(ns("file"), "Item file", accept = c(".csv", ".xlsx", ".xls")),
                                  helpText("Required columns: Item code, Annual demand, Unit cost. Optional: Order cost, Holding cost",
-                                          "or Interest rate (%), Lead time (days), Production rate, Selling price, Salvage value.")),
+                                          "or Interest rate (%), Lead time (days), Production rate, Selling price, Salvage value. An interest rate of 25% can be written as 25, 25% or 0.25.")),
              uiOutput(ns("status"))),
-      column(3, numericInput(ns("wd"), "Working days per year", value = 250, min = 1, max = 366, step = 1),
+      column(3, numericInput(ns("wd"), lab("Working days per year", "Used to convert values per day into values per year."), value = 250, min = 1, max = 366, step = 1),
              helpText("1 year = 52 weeks = 12 months"))
     )),
     tabsetPanel(

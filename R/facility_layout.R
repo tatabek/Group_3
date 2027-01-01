@@ -60,8 +60,8 @@ fl_num <- function(x, digits = 2) {
   vapply(x, function(v) {
     if (is.na(v)) return("")
     if (is.infinite(v)) return("M")
-    s <- formatC(round(v, digits) + 0, format = "f", digits = digits)
-    sub("\\.?0+$", "", s)
+    s <- formatC(round(v, digits) + 0, format = "f", digits = digits, big.mark = ",")
+    if (grepl("\\.", s)) sub("\\.?0+$", "", s) else s
   }, character(1))
 }
 
@@ -177,21 +177,31 @@ fl_from_to_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
+      step_h(1, "Departments"),
       numericInput(ns("n"), "Number of departments", value = 5, min = 2, max = 8, step = 1),
-      textInput(ns("names"), "Department names (comma-separated)", value = "A, B, C, D, E"),
-      numericInput(ns("unit_cost"), "Cost per unit distance", value = 2, min = 0, step = 0.5),
-      numericInput(ns("top_k"), "Highlight largest cells (top K)", value = 3, min = 1, max = 10, step = 1),
-      actionButton(ns("reset"), "Reset sample", class = "btn-default btn-sm")
+      textInput(ns("names"), lab("Department names", "Separate the names with commas, for example Cutting, Welding, Painting."), value = "A, B, C, D, E"),
+      step_h(2, "Cost"),
+      numericInput(ns("unit_cost"), lab("Cost of one trip per unit of distance", "For example 2 $ per metre: fuel, driver and equipment."), value = 2, min = 0, step = 0.5),
+      numericInput(ns("top_k"), lab("How many cells to highlight", "The most expensive connections are marked in amber."), value = 3, min = 1, max = 10, step = 1),
+      p("Then fill in the two tables on the right."),
+      actionButton(ns("reset"), "Reset sample", class = "btn-default btn-sm"),
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
       fluidRow(
-        column(6, h4(class = "fl-h", "Number of trips"), uiOutput(ns("trips_grid"))),
-        column(6, h4(class = "fl-h", "Distances"), uiOutput(ns("dist_grid")))
+        column(6, h4(class = "fl-h", lab_h("Number of trips", "How often material moves from the department in the row to the department in the column, for example per day.")), uiOutput(ns("trips_grid"))),
+        column(6, h4(class = "fl-h", lab_h("Distances", "Distance from the department in the row to the department in the column.")), uiOutput(ns("dist_grid")))
       ),
-      uiOutput(ns("summary_note")),
-      h4(class = "fl-h", "Cost matrix (trips x distance x unit cost)"),
-      uiOutput(ns("cost_table"))
+      result_panel(
+        ns, guide("Between which departments do we spend the most on moving material?",
+                  "Multiplies trips, distance and cost for every pair of departments. Use it to see which departments should be closer together.",
+                  list("Enter the departments and the cost per unit of distance.", "Fill in the trips and the distances in the tables above.", "Press Run."),
+                  list(c("Row", "From", "the department where the trip starts"), c("Col", "To", "the department where the trip ends"),
+                       c("\u03a3", "Totals", "the sum of a row, a column or the whole table"))),
+        uiOutput(ns("summary_note")),
+        h4(class = "fl-h", "Handling cost (trips x distance x cost per unit of distance)"),
+        uiOutput(ns("cost_table")))
     )
   )
 }
@@ -221,29 +231,29 @@ fl_from_to_server <- function(id) {
       fl_matrix_grid_ui(ns, paste0("ds", rv$tick), nm, nm, fl_ft_sample_dist, input, zero_diag = TRUE)
     })
 
-    res <- reactive({
+    res <- eventReactive(input$run, {
       n <- n_dept()
-      req(!is.null(input$unit_cost), !is.na(input$unit_cost))
-      validate(need(input$unit_cost >= 0, "Cost per unit distance cannot be negative."))
+      validate(need(!is.na(input$unit_cost) && input$unit_cost >= 0, "Enter a cost per unit of distance of 0 or more."))
       tr <- fl_read_num_matrix(input, paste0("tr", rv$tick), n, n, fl_ft_sample_trips, zero_diag = TRUE)
       ds <- fl_read_num_matrix(input, paste0("ds", rv$tick), n, n, fl_ft_sample_dist, zero_diag = TRUE)
       validate(need(!anyNA(tr) && all(tr >= 0), "All trips must be non-negative numbers."),
                need(!anyNA(ds) && all(ds >= 0), "All distances must be non-negative numbers."))
       top_k <- if (is.null(input$top_k) || is.na(input$top_k)) 3L else max(1L, as.integer(input$top_k))
-      fl_from_to_calc(tr, ds, input$unit_cost, top_k)
+      c(fl_from_to_calc(tr, ds, input$unit_cost, top_k), list(names = dept_names()))
     })
+    run_server(input, output, res)
 
     output$summary_note <- renderUI({
-      r <- res(); nm <- dept_names()
+      r <- res(); nm <- r$names
       mx <- max(r$cost)
-      pos <- which(r$cost == mx & r$cost > 0, arr.ind = TRUE)
-      top_lbl <- if (nrow(pos) > 0) paste0(nm[pos[1, 1]], " -> ", nm[pos[1, 2]]) else "-"
-      div(class = "fl-note",
-          sprintf("Total handling cost = %s (total trips = %s). Largest single cell: %s (%s). Highlighted cells in amber show the largest costs.",
-                  fl_num(r$grand_tot), fl_num(r$total_trips), fl_num(mx), top_lbl))
+      if (mx <= 0) return(answer("There is no handling cost with these trips and distances."))
+      pos <- which(r$cost == mx, arr.ind = TRUE)
+      answer(sprintf("The most expensive connection is %s to %s (%s). Try to bring these departments closer together.", nm[pos[1, 1]], nm[pos[1, 2]], fl_num(mx)),
+             sprintf("Total handling cost: %s for %s trips. This connection alone is %s%% of it. Amber cells are the most expensive ones.",
+                     fl_num(r$grand_tot), fl_num(r$total_trips), fl_num(100 * mx / r$grand_tot, 1)))
     })
 
-    output$cost_table <- renderUI(fl_from_to_table_ui(res(), dept_names()))
+    output$cost_table <- renderUI(fl_from_to_table_ui(res(), res()$names))
   })
 }
 
@@ -365,24 +375,32 @@ fl_assignment_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
+      step_h(1, "Machines and locations"),
       numericInput(ns("m"), "Number of machines", value = 4, min = 2, max = 8, step = 1),
-      numericInput(ns("k"), "Number of locations", value = 5, min = 2, max = 8, step = 1),
-      textInput(ns("mach_names"), "Machine names (comma-separated)", value = "M1, M2, M3, M4"),
-      textInput(ns("loc_names"), "Location names (comma-separated)", value = "L1, L2, L3, L4, L5"),
+      numericInput(ns("k"), lab("Number of locations", "There must be at least as many locations as machines. Extra locations stay empty."), value = 5, min = 2, max = 8, step = 1),
+      textInput(ns("mach_names"), lab("Machine names", "Separate the names with commas."), value = "M1, M2, M3, M4"),
+      textInput(ns("loc_names"), lab("Location names", "Separate the names with commas."), value = "L1, L2, L3, L4, L5"),
+      p("Then fill in the cost table on the right."),
       actionButton(ns("reset"), "Reset sample", class = "btn-default btn-sm"),
-      hr(),
-      p(class = "help-block",
-        "Type M in any cell that is not allowed. If locations > machines, zero-cost dummy machines are added automatically.")
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
-      h4(class = "fl-h", "Cost matrix (type M for not allowed)"),
+      h4(class = "fl-h", lab_h("Cost of each machine at each location", "For example the handling cost per hour. Type M if a machine cannot stand at a location.")),
+      p("Type ", strong("M"), " where a machine is not allowed."),
       uiOutput(ns("cost_grid")),
-      uiOutput(ns("summary_note")),
-      h4(class = "fl-h", "Optimal assignment"),
-      tableOutput(ns("assign_table")),
-      h4(class = "fl-h", "Cost matrix with optimal assignment highlighted"),
-      uiOutput(ns("highlight_mat"))
+      result_panel(
+        ns, guide("Which machine should go to which location so that the total cost is as small as possible?",
+                  "The Hungarian method checks all possible matches and finds the cheapest one. Every machine gets exactly one location.",
+                  list("Enter the machines and the locations.", "Fill in the cost of every match in the table above, M for not allowed.", "Press Run."),
+                  list(c("M", "Not allowed", "a very large cost, so this match is never chosen"),
+                       c("Dum", "Dummy machine", "stands for an empty location, its cost is 0"))),
+        uiOutput(ns("summary_note")),
+        conditionalPanel(sprintf("output['%s']", ns("solved")),
+          h4(class = "fl-h", "Best assignment"),
+          tableOutput(ns("assign_table")),
+          h4(class = "fl-h", "The chosen cells in the cost table"),
+          uiOutput(ns("highlight_mat"))))
     )
   )
 }
@@ -410,7 +428,7 @@ fl_assignment_server <- function(id) {
       fl_matrix_grid_ui(ns, paste0("asg", rv$tick), m_names(), k_names(), fl_asgn_sample, input, text_mode = TRUE)
     })
 
-    sol <- reactive({
+    sol <- eventReactive(input$run, {
       m <- m_val(); k <- k_val()
       raw <- matrix("", nrow = m, ncol = k)
       for (i in seq_len(m)) {
@@ -427,11 +445,17 @@ fl_assignment_server <- function(id) {
       fl_solve_assignment(cmat, m_names(), k_names())
     })
 
+    run_server(input, output, sol)
+    output$solved <- reactive(isTRUE(sol()$ok))
+    outputOptions(output, "solved", suspendWhenHidden = FALSE)
+
     output$summary_note <- renderUI({
       s <- sol()
-      if (!s$ok) return(div(class = "fl-warn", s$msg))
-      extra <- if (s$n_dummy > 0) sprintf(" (%d dummy machine(s) added because locations > machines.)", s$n_dummy) else ""
-      div(class = "fl-note", sprintf("Optimal total cost = %s.%s", fl_num(s$total_cost), extra))
+      if (!s$ok) return(div(class = "problem", strong("No solution"), br(), s$msg))
+      real <- s$pairs[!s$is_dummy, ]
+      free <- s$pairs[["Assigned location"]][s$is_dummy]
+      answer(sprintf("Place %s. The total cost is %s.", paste(real$Machine, "at", real[["Assigned location"]], collapse = ", "), fl_num(s$total_cost)),
+             if (length(free)) paste0("Left empty: ", paste(free, collapse = ", "), ". There are more locations than machines, so dummy machines with cost 0 were added."))
     })
 
     output$assign_table <- renderTable({
@@ -563,25 +587,33 @@ fl_craft_ui <- function(id) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
+      step_h(1, "Current layout"),
       numericInput(ns("n"), "Number of departments", value = 5, min = 3, max = 8, step = 1),
+      p(lab_h("Centre of each department", "x and y are the coordinates of the middle point (centroid) of the department on the floor plan.")),
       uiOutput(ns("coord_inputs")),
+      p("Then fill in the flow table on the right."),
       actionButton(ns("reset"), "Reset sample", class = "btn-default btn-sm"),
-      hr(),
-      p(class = "help-block",
-        "Total cost = sum of Flow(i, j) x (|x_i - x_j| + |y_i - y_j|). Swaps centroids pairwise until no exchange reduces cost.")
+      run_ui(ns)
     ),
     mainPanel(
       width = 8,
-      h4(class = "fl-h", "Flow matrix"),
+      h4(class = "fl-h", lab_h("Flow between departments", "Amount of material (or number of trips) from the department in the row to the department in the column. If a unit costs different amounts, enter flow x cost.")),
       uiOutput(ns("flow_grid")),
-      uiOutput(ns("summary_note")),
-      plotOutput(ns("layout_plot"), height = "320px"),
-      h4(class = "fl-h", "Iteration summary"),
-      tableOutput(ns("iter_summary")),
-      h4(class = "fl-h", "Final department centroids"),
-      tableOutput(ns("centroid_table")),
-      h4(class = "fl-h", "Candidate exchanges in every iteration"),
-      uiOutput(ns("all_iterations_ui"))
+      result_panel(
+        ns, guide("Which departments should change places to reduce the cost of moving material?",
+                  "The CRAFT idea: try every swap of two departments, do the best one, and repeat until no swap helps. The result is a good layout, but not always the very best one.",
+                  list("Enter the centre of every department.", "Fill in the flow between the departments.", "Press Run."),
+                  list(c("x, y", "Centre", "coordinates of the middle of a department"),
+                       c("Flow", "Flow", "material moved from one department to another"),
+                       c("d", "Rectilinear distance", "distance along the aisles: |x\u2081 \u2013 x\u2082| + |y\u2081 \u2013 y\u2082|"))),
+        uiOutput(ns("summary_note")),
+        plotOutput(ns("layout_plot"), height = "320px"),
+        p("Thicker lines mean more flow between two departments."),
+        h4(class = "fl-h", "Swaps that were made"),
+        tableOutput(ns("iter_summary")),
+        h4(class = "fl-h", "Centre of each department before and after"),
+        tableOutput(ns("centroid_table")),
+        tags$details(tags$summary("Show all swaps that were tried"), uiOutput(ns("all_iterations_ui"))))
     )
   )
 }
@@ -618,14 +650,17 @@ fl_craft_server <- function(id) {
       })
     })
 
-    coords <- reactive({
-      n <- n_dept()
-      nm <- vapply(seq_len(n), function(i) {
+    dept_names <- reactive({
+      make.unique(vapply(seq_len(n_dept()), function(i) {
         v <- input[[paste0("cn", rv$tick, "_", i)]]
         if (is.null(v) || !nzchar(trimws(v))) {
           if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$name[i] else LETTERS[i]
         } else trimws(v)
-      }, character(1))
+      }, character(1)))
+    })
+
+    coords <- reactive({
+      n <- n_dept()
       xv <- vapply(seq_len(n), function(i) {
         v <- input[[paste0("cx", rv$tick, "_", i)]]
         if (is.null(v)) (if (i <= nrow(fl_craft_sample_coords)) fl_craft_sample_coords$x[i] else ((i - 1) %% 3) * 2 + 1)
@@ -637,26 +672,28 @@ fl_craft_server <- function(id) {
         else as.numeric(v)
       }, numeric(1))
       validate(need(!anyNA(xv) && !anyNA(yv), "Enter numeric (x, y) coordinates for every department."))
-      data.frame(name = make.unique(nm), x = xv, y = yv, stringsAsFactors = FALSE)
+      data.frame(name = dept_names(), x = xv, y = yv, stringsAsFactors = FALSE)
     })
 
     output$flow_grid <- renderUI({
-      rv$tick; nm <- coords()$name
+      rv$tick; nm <- dept_names()
       fl_matrix_grid_ui(ns, paste0("cf", rv$tick), nm, nm, fl_craft_sample_flow, input, zero_diag = TRUE)
     })
 
-    res <- reactive({
+    res <- eventReactive(input$run, {
       c_df <- coords(); n <- nrow(c_df)
       flow <- fl_read_num_matrix(input, paste0("cf", rv$tick), n, n, fl_craft_sample_flow, zero_diag = TRUE)
       validate(need(!anyNA(flow) && all(flow >= 0), "All flows must be non-negative numbers."))
       list(sol = fl_craft_solve(c_df, flow), flow = flow)
     })
 
+    run_server(input, output, res)
     output$summary_note <- renderUI({
-      s <- res()$sol
-      div(class = "fl-note",
-          sprintf("Initial cost = %s -> Final cost = %s (total reduction = %s across %d swap(s)).",
-                  fl_num(s$init_cost), fl_num(s$final_cost), fl_num(s$init_cost - s$final_cost), nrow(s$summary)))
+      s <- res()$sol; n <- nrow(s$summary)
+      if (n == 0) return(answer("Keep the current layout: no swap of two departments reduces the cost.", sprintf("Handling cost: %s.", fl_num(s$init_cost))))
+      answer(sprintf("Swap %s. The handling cost falls from %s to %s.", paste(gsub(" <-> ", " and ", s$summary[["Exchange applied"]], fixed = TRUE), collapse = ", then "),
+                     fl_num(s$init_cost), fl_num(s$final_cost)),
+             sprintf("Saving: %s (%s%%) with %d swap%s.", fl_num(s$init_cost - s$final_cost), fl_num(100 * (1 - s$final_cost / s$init_cost), 1), n, if (n == 1) "" else "s"))
     })
 
     output$layout_plot <- renderPlot({
@@ -668,7 +705,7 @@ fl_craft_server <- function(id) {
 
     output$iter_summary <- renderTable({
       s <- res()$sol
-      if (nrow(s$summary) == 0) return(data.frame(Message = "Initial layout is already optimal; no swap reduces cost."))
+      if (nrow(s$summary) == 0) return(data.frame(Message = "No swap reduces the cost."))
       out <- s$summary
       out$`Cost before` <- fl_num(out$`Cost before`)
       out$`Cost after`  <- fl_num(out$`Cost after`)
@@ -706,7 +743,7 @@ fl_craft_server <- function(id) {
           sprintf("Iteration %d (start cost: %s -> applied %s, new cost: %s)",
                   it$iter, fl_num(it$start_cost), it$chosen, fl_num(it$end_cost))
         } else {
-          sprintf("Iteration %d (stop check — current cost: %s, no exchange reduces cost)",
+          sprintf("Iteration %d (current cost: %s, no exchange reduces the cost, stop)",
                   it$iter, fl_num(it$start_cost))
         }
         tagList(
@@ -728,7 +765,7 @@ facility_layout_ui <- function(id) {
   tagList(
     fl_css,
     fl_banner("Facility Layout",
-              "From-to chart, Assignment model (Hungarian method) and Pairwise exchange (CRAFT)."),
+              "How should machines and departments be arranged so that moving material costs as little as possible?"),
     tabsetPanel(
       tabPanel("From-to chart", fl_from_to_ui(ns("from_to"))),
       tabPanel("Assignment model (Hungarian)", fl_assignment_ui(ns("assignment"))),

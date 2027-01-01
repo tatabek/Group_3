@@ -54,7 +54,7 @@ loc_num <- function(x, digits = 2) {
   vapply(x, function(v) {
     if (is.na(v)) return("")
     if (is.infinite(v)) return("Inf")
-    s <- formatC(round(v, digits) + 0, format = "f", digits = digits)
+    s <- formatC(round(v, digits) + 0, format = "f", digits = digits, big.mark = ",")
     if (grepl("\\.", s)) s <- sub("\\.?0+$", "", s)
     s
   }, character(1))
@@ -115,22 +115,33 @@ loc_wfr_ui <- function(ns) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
-      numericInput(ns("wfr_nf"), "Number of factors", value = 5, min = 2, max = 10, step = 1),
+      step_h(1, "Sites and factors"),
       numericInput(ns("wfr_ns"), "Number of candidate sites", value = 3, min = 2, max = 6, step = 1),
-      textInput(ns("wfr_sites"), "Site names (comma-separated)", value = "Site A, Site B, Site C"),
-      checkboxInput(ns("wfr_norm"), "Normalize weights to sum to 1", value = TRUE),
-      actionButton(ns("wfr_reset"), "Reset sample", class = "btn-default btn-sm")
+      textInput(ns("wfr_sites"), lab("Site names", "Separate the names with commas."), value = "Site A, Site B, Site C"),
+      numericInput(ns("wfr_nf"), lab("Number of factors", "Factors are the things that matter to you, for example labour, transport or land cost."), value = 5, min = 2, max = 10, step = 1),
+      checkboxInput(ns("wfr_norm"), lab("Rescale the weights so that they add up to 1", "Usually yes. It keeps the final score on the same scale as the scores you enter."), value = TRUE),
+      p("Then fill in the weights and scores on the right."),
+      actionButton(ns("wfr_reset"), "Reset sample", class = "btn-default btn-sm"),
+      run_ui(ns, id = "wfr_run")
     ),
     mainPanel(
       width = 8,
-      h4(class = "loc-h", "Factors, weights and site scores"),
+      h4(class = "loc-h", lab_h("Weights and scores", "Weight: how important the factor is. Score: how good the site is for this factor, for example 0 (bad) to 100 (excellent).")),
       uiOutput(ns("wfr_grid")),
-      uiOutput(ns("wfr_note")),
-      h4(class = "loc-h", "Site ranking"),
-      uiOutput(ns("wfr_rank_table")),
-      h4(class = "loc-h", "Weighted scores by factor"),
-      uiOutput(ns("wfr_detail_table")),
-      plotOutput(ns("wfr_plot"), height = "280px")
+      result_panel(
+        ns, id = "wfr_run",
+        guide("Which site is best when several things matter, not only cost?",
+              "Every site gets a score for every factor. The scores are multiplied by the importance of the factor and added up. The highest total wins.",
+              list("Enter the sites and the factors.", "Give every factor a weight and every site a score in the table above. High score = good.", "Press Run."),
+              list(c("w", "Weight", "importance of a factor. All weights add up to 1"),
+                   c("s", "Score", "how good a site is for a factor, high is good"),
+                   c("\u03a3ws", "Weighted score", "sum of weight x score of a site, used for the ranking"))),
+        uiOutput(ns("wfr_note")),
+        plotOutput(ns("wfr_plot"), height = "280px"),
+        h4(class = "loc-h", "Site ranking"),
+        uiOutput(ns("wfr_rank_table")),
+        h4(class = "loc-h", "Where the points come from (weight x score)"),
+        uiOutput(ns("wfr_detail_table")))
     )
   )
 }
@@ -216,21 +227,35 @@ loc_be_ui <- function(ns) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
+      step_h(1, "Expected volume"),
+      numericInput(ns("be_Q"), lab("Units per year (Q)", "How many units you expect to produce."), value = 5000, min = 0, step = 100),
+      step_h(2, "Sites and their costs"),
       numericInput(ns("be_ns"), "Number of candidate sites", value = 3, min = 2, max = 6, step = 1),
-      numericInput(ns("be_Q"), "Given volume (Q)", value = 5000, min = 0, step = 100),
+      helpText("Fixed cost: paid per year, whatever you produce (rent, salaries). Variable cost: paid for every unit (material, labour)."),
       uiOutput(ns("be_inputs")),
-      actionButton(ns("be_reset"), "Reset sample", class = "btn-default btn-sm")
+      actionButton(ns("be_reset"), "Reset sample", class = "btn-default btn-sm"),
+      run_ui(ns, id = "be_run")
     ),
     mainPanel(
       width = 8,
-      uiOutput(ns("be_note")),
-      plotOutput(ns("be_plot"), height = "340px"),
-      h4(class = "loc-h", textOutput(ns("be_eval_title"))),
-      uiOutput(ns("be_eval_table")),
-      fluidRow(
-        column(6, h4(class = "loc-h", "Cheapest site by volume range"), tableOutput(ns("be_ranges_table"))),
-        column(6, h4(class = "loc-h", "Crossover volumes"), tableOutput(ns("be_cross_table")))
-      )
+      result_panel(
+        ns, id = "be_run",
+        guide("Which site is cheapest at our production volume, and when does that change?",
+              "Total cost = fixed cost + variable cost x volume. A site with a high fixed cost is only worth it if you produce enough.",
+              list("Enter the volume you expect.", "Enter the fixed and variable cost of every site.", "Press Run."),
+              list(c("Q", "Volume", "units produced per year"),
+                   c("FC", "Fixed cost", "cost per year that does not depend on the volume"),
+                   c("VC", "Variable cost", "cost of one more unit"),
+                   c("TC", "Total cost", "FC + VC x Q"),
+                   c("BE", "Break-even volume", "the volume at which two sites cost the same (crossover)"))),
+        uiOutput(ns("be_note")),
+        plotOutput(ns("be_plot"), height = "340px"),
+        fluidRow(
+          column(6, h4(class = "loc-h", "Cheapest site by volume"), tableOutput(ns("be_ranges_table"))),
+          column(6, h4(class = "loc-h", "Volumes at which two sites cost the same"), tableOutput(ns("be_cross_table")))
+        ),
+        h4(class = "loc-h", textOutput(ns("be_eval_title"))),
+        uiOutput(ns("be_eval_table")))
     )
   )
 }
@@ -287,25 +312,37 @@ loc_ld_ui <- function(ns) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
-      radioButtons(ns("ld_metric"), "Distance metric",
-                   choices = c("Rectilinear (|x - x_i| + |y - y_i|)" = "rectilinear",
-                               "Euclidean (straight-line)" = "euclidean")),
-      hr(),
-      numericInput(ns("ld_np"), "Number of existing points", value = 5, min = 2, max = 12, step = 1),
+      step_h(1, "Places we serve"),
+      numericInput(ns("ld_np"), lab("Number of places", "Customers, suppliers or shops that the new site must serve."), value = 5, min = 2, max = 12, step = 1),
+      helpText("x and y: position on the map. Load: how much goes there, for example tonnes or trips per week."),
       uiOutput(ns("ld_pts_ui")),
-      hr(),
+      step_h(2, "Candidate sites"),
       numericInput(ns("ld_nc"), "Number of candidate sites", value = 3, min = 1, max = 8, step = 1),
       uiOutput(ns("ld_cands_ui")),
-      actionButton(ns("ld_reset"), "Reset sample", class = "btn-default btn-sm")
+      step_h(3, "Distance"),
+      radioButtons(ns("ld_metric"), lab("How do we travel?", "Rectilinear: along streets that meet at right angles, |x\u2081 \u2013 x\u2082| + |y\u2081 \u2013 y\u2082|. Euclidean: in a straight line."),
+                   choices = c("Along streets (rectilinear)" = "rectilinear",
+                               "Straight line (Euclidean)" = "euclidean")),
+      actionButton(ns("ld_reset"), "Reset sample", class = "btn-default btn-sm"),
+      run_ui(ns, id = "ld_run")
     ),
     mainPanel(
       width = 8,
-      uiOutput(ns("ld_note")),
-      plotOutput(ns("ld_plot"), height = "350px"),
-      h4(class = "loc-h", "Load-distance scores of candidate sites"),
-      uiOutput(ns("ld_rank_table")),
-      h4(class = "loc-h", "Centre of gravity calculation"),
-      uiOutput(ns("ld_cog_table"))
+      result_panel(
+        ns, id = "ld_run",
+        guide("Which candidate site is closest to the places with the largest loads?",
+              "Multiplies load and distance for every place and adds them up. The site with the smallest sum needs the least transport.",
+              list("Enter the places you serve with their loads.", "Enter the candidate sites.", "Press Run."),
+              list(c("x, y", "Coordinates", "position on the map"),
+                   c("w", "Load", "how much is moved to or from a place"),
+                   c("LD", "Load-distance score", "sum of load x distance, small is good"),
+                   c("COG", "Centre of gravity", "the average position weighted by the loads, a good area to search for sites"))),
+        uiOutput(ns("ld_note")),
+        plotOutput(ns("ld_plot"), height = "350px"),
+        h4(class = "loc-h", "Load-distance score of every site"),
+        uiOutput(ns("ld_rank_table")),
+        h4(class = "loc-h", "How the centre of gravity is calculated"),
+        uiOutput(ns("ld_cog_table")))
     )
   )
 }
@@ -319,14 +356,17 @@ loc_weighted_median <- function(names, coord, w) {
   ord <- order(coord)
   nm_s <- names[ord]; c_s <- coord[ord]; w_s <- w[ord]
   cw <- cumsum(w_s); W <- sum(w_s); half <- W / 2
-  idx <- which(cw >= half - 1e-12)[1]
-  exact_tie <- (abs(cw[idx] - half) <= 1e-9) && (idx < length(c_s))
+  tol_w <- 8 * .Machine$double.eps * W
+  idx <- which(w_s > 0 & cw >= half - tol_w)[1]
+  after <- which(seq_along(w_s) > idx & w_s > 0)
+  exact_tie <- abs(cw[idx] - half) <= tol_w && length(after) > 0
+  upper <- if (exact_tie) after[1] else idx
   opt_val <- c_s[idx]
-  opt_hi  <- if (exact_tie) c_s[idx + 1L] else c_s[idx]
+  opt_hi  <- c_s[upper]
 
   note <- rep("", length(c_s))
   if (exact_tie) {
-    note[idx] <- "CW = W/2 (lower bound)"; note[idx + 1L] <- "Upper bound"
+    note[idx] <- "CW = W/2 (lower bound)"; note[upper] <- "Upper bound"
   } else {
     note[idx] <- "First CW >= W/2"
   }
@@ -337,7 +377,7 @@ loc_weighted_median <- function(names, coord, w) {
     check.names = FALSE, stringsAsFactors = FALSE
   )
   list(table = tab, opt = opt_val, opt_hi = opt_hi, exact_tie = exact_tie,
-       half_weight = half, total_weight = W, med_idx = if (exact_tie) c(idx, idx + 1L) else idx)
+       half_weight = half, total_weight = W, med_idx = if (exact_tie) c(idx, upper) else idx)
 }
 
 loc_weiszfeld_solve <- function(pts, tol = 1e-4, max_iter = 100L) {
@@ -401,24 +441,39 @@ loc_single_ui <- function(ns) {
   sidebarLayout(
     sidebarPanel(
       width = 4,
-      numericInput(ns("sf_np"), "Number of existing points", value = 5, min = 2, max = 12, step = 1),
+      step_h(1, "Places we serve"),
+      numericInput(ns("sf_np"), lab("Number of places", "Customers, suppliers or departments that the new facility must serve."), value = 5, min = 2, max = 12, step = 1),
+      helpText("x and y: position on the map. Weight: how important the place is, for example trips per week."),
       uiOutput(ns("sf_pts_ui")),
-      hr(),
-      numericInput(ns("sf_tol"), "Weiszfeld tolerance", value = 0.0001, min = 1e-8, max = 0.1, step = 0.0001),
-      numericInput(ns("sf_maxit"), "Max iterations", value = 100, min = 5, max = 500, step = 10),
-      actionButton(ns("sf_reset"), "Reset sample", class = "btn-default btn-sm")
+      tags$details(tags$summary("Advanced settings"),
+        numericInput(ns("sf_tol"), lab("Stop when the point moves less than", "Precision of the straight-line calculation (Weiszfeld tolerance). The default is fine for almost all cases."), value = 0.0001, min = 1e-8, max = 0.1, step = 0.0001),
+        numericInput(ns("sf_maxit"), lab("Largest number of iterations", "The calculation stops after this many steps even if it has not finished."), value = 100, min = 5, max = 500, step = 10)),
+      br(),
+      actionButton(ns("sf_reset"), "Reset sample", class = "btn-default btn-sm"),
+      run_ui(ns, id = "sf_run")
     ),
     mainPanel(
       width = 8,
-      uiOutput(ns("sf_note")),
-      plotOutput(ns("sf_map_plot"), height = "340px"),
-      h4(class = "loc-h", "Rectilinear minisum: weighted median rule"),
-      fluidRow(
-        column(6, h5(class = "loc-h", "Sorted x-coordinates"), uiOutput(ns("sf_med_x_table"))),
-        column(6, h5(class = "loc-h", "Sorted y-coordinates"), uiOutput(ns("sf_med_y_table")))
-      ),
-      h4(class = "loc-h", "Euclidean minisum: Weiszfeld iterations (started from Centre of Gravity)"),
-      tableOutput(ns("sf_iter_table"))
+      result_panel(
+        ns, id = "sf_run",
+        guide("If we could build anywhere, what would be the best point?",
+              "Finds the point with the smallest sum of weight x distance, once for travelling along streets and once for a straight line.",
+              list("Enter the places you serve and their weights.", "Press Run."),
+              list(c("x*, y*", "Best point", "coordinates of the best location"),
+                   c("w", "Weight", "importance of a place"),
+                   c("CW", "Cumulative weight", "running total of the weights, sorted by position"),
+                   c("W/2", "Half of the total weight", "the weighted median is where the running total reaches it"),
+                   c("COG", "Centre of gravity", "starting point of the straight-line calculation (Weiszfeld)"))),
+        uiOutput(ns("sf_note")),
+        plotOutput(ns("sf_map_plot"), height = "340px"),
+        h4(class = "loc-h", "Travelling along streets: weighted median"),
+        p("The places are sorted by position. The best coordinate is where the cumulative weight first reaches half of the total weight."),
+        fluidRow(
+          column(6, h5(class = "loc-h", "x-coordinate"), uiOutput(ns("sf_med_x_table"))),
+          column(6, h5(class = "loc-h", "y-coordinate"), uiOutput(ns("sf_med_y_table")))
+        ),
+        h4(class = "loc-h", "Straight line: steps of the Weiszfeld method"),
+        tableOutput(ns("sf_iter_table")))
     )
   )
 }
@@ -433,7 +488,7 @@ facility_location_ui <- function(id) {
   tagList(
     loc_css,
     loc_banner("Facility Location",
-               "Weighted factor rating, break-even analysis, load-distance & centre of gravity, and single new facility."),
+               "Where should the new plant, warehouse or shop be built?"),
     tabsetPanel(
       tabPanel("Weighted factor rating", br(), loc_wfr_ui(ns)),
       tabPanel("Break-even analysis", br(), loc_be_ui(ns)),
@@ -484,7 +539,7 @@ facility_location_server <- function(id) {
       div(class = "loc-grid-wrap", tags$table(class = "loc-in", tags$thead(hdr), tags$tbody(rows)))
     })
 
-    wfr_res <- reactive({
+    wfr_res <- eventReactive(input$wfr_run, {
       nf <- wfr_nf(); ns_val <- wfr_ns(); sn <- wfr_snames()
       facs <- vapply(seq_len(nf), function(i) {
         v <- input[[paste0("wf_n", wfr_rv$tick, "_", i)]]
@@ -503,12 +558,14 @@ facility_location_server <- function(id) {
       loc_wfr_calc(make.unique(facs), wts, scores, sn, normalize = isTRUE(input$wfr_norm))
     })
 
+    run_server(input, output, wfr_res, id = "wfr_run", inputs = "^(wfr_|wf_)")
     output$wfr_note <- renderUI({
       r <- wfr_res()
       best_sites <- paste(r$ranking$Site[r$ranking$Rank == 1L], collapse = " / ")
-      div(class = "loc-note",
-          sprintf("Top-ranked site: %s (weighted score = %s; sum of entered weights = %s).",
-                  best_sites, loc_num(r$ranking$`Weighted score`[1], 2), loc_num(r$w_sum, 3)))
+      second <- r$ranking[r$ranking$Rank > 1L, ][1, ]
+      answer(sprintf("Best site: %s with a weighted score of %s.", best_sites, loc_num(r$ranking$`Weighted score`[1], 2)),
+             paste0(if (!is.na(second$Site)) sprintf("Next: %s with %s. ", second$Site, loc_num(second$`Weighted score`, 2)) else "",
+                    sprintf("Sum of the weights you entered: %s.", loc_num(r$w_sum, 3))))
     })
 
     output$wfr_rank_table <- renderUI({
@@ -563,16 +620,15 @@ facility_location_server <- function(id) {
                               value = if (!is.null(kn)) kn else loc_be_sample$site[i])),
           column(4, numericInput(ns(paste0("be_f", be_rv$tick, "_", i)), if (i == 1) "Fixed cost" else NULL,
                                  value = if (!is.null(kf)) kf else loc_be_sample$fc[i], min = 0)),
-          column(4, numericInput(ns(paste0("be_v", be_rv$tick, "_", i)), if (i == 1) "Var. cost" else NULL,
+          column(4, numericInput(ns(paste0("be_v", be_rv$tick, "_", i)), if (i == 1) "Variable cost" else NULL,
                                  value = if (!is.null(kv)) kv else loc_be_sample$vc[i], min = 0))
         )
       })
     })
 
-    be_res <- reactive({
+    be_res <- eventReactive(input$be_run, {
       n <- be_ns()
-      req(!is.null(input$be_Q), !is.na(input$be_Q))
-      validate(need(input$be_Q >= 0, "Volume Q cannot be negative."))
+      validate(need(!is.na(input$be_Q) && input$be_Q >= 0, "Enter a volume Q of 0 or more."))
       sn <- vapply(seq_len(n), function(i) {
         v <- input[[paste0("be_n", be_rv$tick, "_", i)]]; if (is.null(v) || !nzchar(trimws(v))) loc_be_sample$site[i] else trimws(v)
       }, character(1))
@@ -587,11 +643,14 @@ facility_location_server <- function(id) {
       loc_be_calc(make.unique(sn), fc, vc, input$be_Q)
     })
 
+    run_server(input, output, be_res, id = "be_run", inputs = "^be_")
     output$be_note <- renderUI({
       r <- be_res()
-      div(class = "loc-note",
-          sprintf("At volume Q = %s, the cheapest site is %s (total cost = %s).",
-                  loc_num(r$Q, 0), paste(r$best_sites, collapse = " / "), loc_num(r$min_tc, 2)))
+      rg <- r$ranges; k <- which(r$Q >= rg$`Volume from` & r$Q <= rg$`Volume to`)[1]
+      answer(sprintf("At %s units, %s is the cheapest site (total cost %s).", loc_num(r$Q, 0), paste(r$best_sites, collapse = " / "), loc_num(r$min_tc, 2)),
+             if (nrow(rg) == 1) "It is the cheapest site at every volume."
+             else if (is.infinite(rg$`Volume to`[k])) sprintf("It stays the cheapest above %s units.", loc_num(rg$`Volume from`[k], 1))
+             else sprintf("It stays the cheapest between %s and %s units.", loc_num(rg$`Volume from`[k], 1), loc_num(rg$`Volume to`[k], 1)))
     })
 
     output$be_plot <- renderPlot({
@@ -600,8 +659,11 @@ facility_location_server <- function(id) {
       qx <- seq(0, max_x, length.out = 200)
       tcs <- sapply(seq_along(r$sites), function(i) r$fc[i] + r$vc[i] * qx)
       cols <- c("#0f766e", "#2563eb", "#d97706", "#7c3aed", "#dc2626", "#059669")[seq_along(r$sites)]
-      plot(qx, tcs[, 1], type = "n", ylim = c(0, max(tcs) * 1.08),
+      plot(qx, tcs[, 1], type = "n", ylim = c(0, max(tcs) * 1.08), axes = FALSE,
            xlab = "Volume (Q)", ylab = "Total cost", main = "Total cost lines and crossover volumes")
+      axis(1, at = axTicks(1), labels = loc_num(axTicks(1)))
+      axis(2, at = axTicks(2), labels = loc_num(axTicks(2)))
+      box()
       grid()
       for (i in seq_along(r$sites)) lines(qx, tcs[, i], col = cols[i], lwd = 2.5)
       for (q_pt in r$active_pts) {
@@ -646,7 +708,7 @@ facility_location_server <- function(id) {
       if (nrow(cr) == 0) return(data.frame(Message = "No positive crossover volumes."))
       data.frame(Pair = cr$Pair, `Crossover Q` = loc_num(cr$`Crossover volume Q`, 2),
                  `Total cost` = loc_num(cr$`Total cost at Q`, 2),
-                 `Lower envelope` = cr$`On lower envelope`, check.names = FALSE)
+                 `Cheapest there?` = cr$`On lower envelope`, check.names = FALSE)
     })
 
     # ---------- Load-distance & centre of gravity ----------
@@ -694,7 +756,7 @@ facility_location_server <- function(id) {
       })
     })
 
-    ld_res <- reactive({
+    ld_res <- eventReactive(input$ld_run, {
       np <- ld_np(); nc <- ld_nc()
       pts <- data.frame(
         name = make.unique(vapply(seq_len(np), function(i) {
@@ -719,13 +781,13 @@ facility_location_server <- function(id) {
       loc_ld_calc(pts, cands, if (is.null(input$ld_metric)) "rectilinear" else input$ld_metric)
     })
 
+    run_server(input, output, ld_res, id = "ld_run", inputs = "^ld_")
     output$ld_note <- renderUI({
       r <- ld_res()
       best_c <- paste(r$ranking$Site[r$ranking$Rank == 1L], collapse = " / ")
-      div(class = "loc-note",
-          sprintf("Best candidate (%s): %s with load-distance score = %s. Centre of Gravity = (%s, %s) with score = %s.",
-                  r$metric, best_c, loc_num(r$ranking$`Load-distance score`[1], 2),
-                  loc_num(r$cog["x"], 3), loc_num(r$cog["y"], 3), loc_num(r$cog_score, 2)))
+      answer(sprintf("Best candidate: %s with a load-distance score of %s.", best_c, loc_num(r$ranking$`Load-distance score`[1], 2)),
+             sprintf("The centre of gravity is at (%s, %s) with a score of %s. If you can still look for other sites, search near this point.",
+                     loc_num(r$cog["x"], 3), loc_num(r$cog["y"], 3), loc_num(r$cog_score, 2)))
     })
 
     output$ld_plot <- renderPlot({
@@ -735,7 +797,7 @@ facility_location_server <- function(id) {
       px <- max(diff(xr) * 0.18, 1); py <- max(diff(yr) * 0.18, 1)
       plot(r$pts$x, r$pts$y, type = "n",
            xlim = c(xr[1] - px, xr[2] + px), ylim = c(yr[1] - py, yr[2] + py),
-           xlab = "x", ylab = "y", main = paste0("Existing points, candidates & Centre of Gravity (", r$metric, ")"))
+           xlab = "x", ylab = "y", main = paste0("Places we serve, candidate sites and centre of gravity"))
       grid()
       cex_w <- 1.4 + 2.0 * (r$pts$w / max(r$pts$w))
       points(r$pts$x, r$pts$y, pch = 21, bg = "#cbd5e1", col = "#334155", cex = cex_w, lwd = 1.5)
@@ -747,7 +809,7 @@ facility_location_server <- function(id) {
       points(r$cog["x"], r$cog["y"], pch = 18, col = "#f59e0b", cex = 2.2)
       text(r$cog["x"], r$cog["y"], labels = "COG", pos = 3, cex = 0.9, font = 2, col = "#b45309")
       legend("topleft", bty = "n",
-             legend = c("Existing point (size = load)", "Best candidate", "Other candidate", "Centre of Gravity"),
+             legend = c("Place we serve (size = load)", "Best candidate", "Other candidate", "Centre of Gravity"),
              pch = c(21, 15, 15, 18), pt.bg = c("#cbd5e1", NA, NA, NA),
              col = c("#334155", "#0f766e", "#2563eb", "#f59e0b"))
     })
@@ -811,7 +873,7 @@ facility_location_server <- function(id) {
       })
     })
 
-    sf_res <- reactive({
+    sf_res <- eventReactive(input$sf_run, {
       n <- sf_np()
       pts <- data.frame(
         name = make.unique(vapply(seq_len(n), function(i) {
@@ -833,14 +895,15 @@ facility_location_server <- function(id) {
       list(pts = pts, mx = mx, my = my, rect_cost = rect_cost, euc = euc)
     })
 
+    run_server(input, output, sf_res, id = "sf_run", inputs = "^sf_")
     output$sf_note <- renderUI({
       r <- sf_res()
       rx <- if (r$mx$exact_tie) paste0("[", loc_num(r$mx$opt, 3), ", ", loc_num(r$mx$opt_hi, 3), "]") else loc_num(r$mx$opt, 3)
       ry <- if (r$my$exact_tie) paste0("[", loc_num(r$my$opt, 3), ", ", loc_num(r$my$opt_hi, 3), "]") else loc_num(r$my$opt, 3)
-      div(class = "loc-note",
-          sprintf("Rectilinear median (W/2 = %s): (x*, y*) = (%s, %s), cost = %s. Euclidean Weiszfeld (%s): (x*, y*) = (%s, %s), cost = %s.",
-                  loc_num(r$mx$half_weight, 2), rx, ry, loc_num(r$rect_cost, 2),
-                  r$euc$stop_note, loc_num(r$euc$x, 4), loc_num(r$euc$y, 4), loc_num(r$euc$cost, 2)))
+      answer(sprintf("Along streets, build at x = %s, y = %s. In a straight line, build at x = %s, y = %s.", rx, ry, loc_num(r$euc$x, 2), loc_num(r$euc$y, 2)),
+             sprintf("Weight x distance: %s along streets, %s in a straight line. Straight-line calculation: %s.%s",
+                     loc_num(r$rect_cost, 2), loc_num(r$euc$cost, 2), r$euc$stop_note,
+                     if (r$mx$exact_tie || r$my$exact_tie) " An interval in brackets means that every value inside it is equally good." else ""))
     })
 
     output$sf_map_plot <- renderPlot({
@@ -850,7 +913,7 @@ facility_location_server <- function(id) {
       px <- max(diff(xr) * 0.18, 1); py <- max(diff(yr) * 0.18, 1)
       plot(p$x, p$y, type = "n",
            xlim = c(xr[1] - px, xr[2] + px), ylim = c(yr[1] - py, yr[2] + py),
-           xlab = "x", ylab = "y", main = "Rectilinear median vs. Euclidean Weiszfeld")
+           xlab = "x", ylab = "y", main = "Best points on the map")
       grid()
       cex_w <- 1.4 + 2.0 * (p$w / max(p$w))
       points(p$x, p$y, pch = 21, bg = "#cbd5e1", col = "#334155", cex = cex_w, lwd = 1.5)
@@ -860,7 +923,7 @@ facility_location_server <- function(id) {
       points(r$mx$opt, r$my$opt, pch = 15, col = "#0f766e", cex = 2.0)
       points(r$euc$x, r$euc$y, pch = 17, col = "#2563eb", cex = 2.0)
       legend("topleft", bty = "n",
-             legend = c("Existing point (size = weight)", "Rectilinear median", "COG (Weiszfeld start)", "Euclidean Weiszfeld"),
+             legend = c("Place we serve (size = weight)", "Best point along streets", "Centre of gravity (start)", "Best point, straight line"),
              pch = c(21, 15, 18, 17), pt.bg = c("#cbd5e1", NA, NA, NA),
              col = c("#334155", "#0f766e", "#f59e0b", "#2563eb"))
     })
