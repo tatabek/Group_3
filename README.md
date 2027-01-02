@@ -65,4 +65,4 @@ shiny, readxl, forecast, lpSolve (no additional packages are required for Facili
 Run `rsconnect::writeManifest()` if packages change before deploying.
 
 ## Live app
-https://furkankaandursun-groupppc1.share.connect.posit.cloud/
+(https://01a2829a-7344-8582-f241-29c3559e0d1b.share.connect.posit.cloud/)
